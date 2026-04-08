@@ -2,7 +2,7 @@ Metadata-Version: 2.4
 Name: robocopy-orchestrator
 Version: 0.1.0
 Summary: Windows-first PyQt6 desktop application for reliable large-folder copy operations with robocopy.
-Requires-Python: >=3.11
+Requires-Python: >=3.10
 Description-Content-Type: text/markdown
 Requires-Dist: PyQt6<7,>=6.7
 
@@ -74,7 +74,7 @@ tests/
 
 ## Setup
 
-1. Create and activate a Python 3.11+ virtual environment.
+1. Create and activate a Python 3.10+ virtual environment.
 2. Install the project in editable mode:
 
 ```powershell
@@ -83,11 +83,19 @@ python -m pip install -e .
 
 ## Run
 
+Simplest local run:
+
+```powershell
+python run.py
+```
+
+Or, after installation:
+
 ```powershell
 python -m app.main
 ```
 
-Or, after installation:
+Or the console script:
 
 ```powershell
 robocopy-orchestrator
