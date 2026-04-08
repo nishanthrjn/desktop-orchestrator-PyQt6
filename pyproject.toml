@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=69", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "robocopy-orchestrator"
+version = "0.1.0"
+description = "Windows-first PyQt6 desktop application for reliable large-folder copy operations with robocopy."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+  "PyQt6>=6.7,<7",
+]
+
+[project.scripts]
+robocopy-orchestrator = "app.main:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+namespaces = true

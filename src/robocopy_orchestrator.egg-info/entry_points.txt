@@ -1,0 +1,2 @@
+[console_scripts]
+robocopy-orchestrator = app.main:main
