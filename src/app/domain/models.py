@@ -1,12 +1,19 @@
-﻿"""Domain models shared across application, infrastructure, and presentation layers."""
+"""Domain models shared across application, infrastructure, and presentation layers."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 
-from .enums import JobStatus, MessageLevel
+from .enums import (
+    CopyPlanAction,
+    FileClassification,
+    JobStatus,
+    MessageLevel,
+    OverwritePolicy,
+    VerificationLevel,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,7 +66,7 @@ class CopyRequest:
 
 @dataclass(frozen=True, slots=True)
 class CopyJob:
-    """Job entity used by the current execution pipeline."""
+    """Job entity used by the direct copy execution pipeline."""
 
     job_id: str
     requested_at: datetime
@@ -94,8 +101,117 @@ class ValidationResult:
 
 
 @dataclass(frozen=True, slots=True)
+class FileEntry:
+    """Structured representation of a discovered file."""
+
+    absolute_path: Path
+    relative_path: Path
+    size: int
+    modified_time: datetime | None
+    partial_hash: str | None = None
+    full_hash: str | None = None
+
+    def with_partial_hash(self, value: str) -> "FileEntry":
+        return replace(self, partial_hash=value)
+
+    def with_full_hash(self, value: str) -> "FileEntry":
+        return replace(self, full_hash=value)
+
+
+@dataclass(frozen=True, slots=True)
+class DuplicateMatch:
+    """Classification result for a source file against the destination tree."""
+
+    source_file: FileEntry
+    destination_file: FileEntry | None
+    classification: FileClassification
+    match_reason: str
+    verification_level: VerificationLevel = VerificationLevel.NONE
+
+    @property
+    def is_selectable(self) -> bool:
+        return self.classification == FileClassification.NON_DUPLICATE
+
+
+@dataclass(frozen=True, slots=True)
+class ScanSummary:
+    """Aggregate information for a duplicate-aware scan."""
+
+    total_source_files: int
+    total_destination_files: int
+    non_duplicate_count: int
+    duplicate_count: int
+    conflict_count: int
+    unreadable_count: int
+    skipped_count: int
+    scanned_bytes: int
+    elapsed_time: float
+
+
+@dataclass(frozen=True, slots=True)
+class ScanResult:
+    """Structured duplicate scan outcome."""
+
+    items: tuple[DuplicateMatch, ...]
+    summary: ScanSummary
+
+    def default_selected_items(self) -> tuple[DuplicateMatch, ...]:
+        return tuple(item for item in self.items if item.is_selectable)
+
+
+@dataclass(frozen=True, slots=True)
+class CopySelection:
+    """Selection of reviewed scan items for selective copy."""
+
+    selected_items: tuple[DuplicateMatch, ...]
+    destination_root: Path
+    overwrite_policy: OverwritePolicy
+
+
+@dataclass(frozen=True, slots=True)
+class PlannedCopyItem:
+    """Single planned copy decision produced from a review selection."""
+
+    source_file: FileEntry
+    destination_path: Path
+    action: CopyPlanAction
+    reason: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CopyPlan:
+    """Concrete copy instructions for the selective copy workflow."""
+
+    planned_items: tuple[PlannedCopyItem, ...]
+    bytes_to_copy: int
+    folder_creations: tuple[Path, ...]
+    overwrite_policy: OverwritePolicy
+
+    @property
+    def copyable_items(self) -> tuple[PlannedCopyItem, ...]:
+        return tuple(item for item in self.planned_items if item.action == CopyPlanAction.COPY)
+
+
+@dataclass(frozen=True, slots=True)
+class ScanProgressEvent:
+    """Progress event emitted while duplicate scanning is running."""
+
+    status: JobStatus
+    level: MessageLevel
+    message: str
+    processed_source_files: int = 0
+    total_destination_files: int = 0
+    scanned_bytes: int = 0
+    percent: int | None = None
+    current_item: str | None = None
+    latest_match: DuplicateMatch | None = None
+    log_file: Path | None = None
+    job_id: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CopyProgressEvent:
-    """Progress event emitted while the copy engine is running."""
+    """Progress event emitted while a copy engine is running."""
 
     status: JobStatus
     level: MessageLevel
@@ -105,6 +221,11 @@ class CopyProgressEvent:
     current_item: str | None = None
     log_file: Path | None = None
     job_id: str | None = None
+    processed_items: int | None = None
+    total_items: int | None = None
+    bytes_processed: int = 0
+    bytes_total: int | None = None
+    destination_path: Path | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,3 +238,7 @@ class CopyResult:
     summary: str
     log_file: Path
     exit_code: int | None = None
+    copied_files: int = 0
+    skipped_files: int = 0
+    failed_files: int = 0
+    bytes_copied: int = 0

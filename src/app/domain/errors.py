@@ -1,4 +1,4 @@
-﻿"""Domain-specific error types."""
+"""Domain-specific error types."""
 
 from __future__ import annotations
 
@@ -13,3 +13,11 @@ class ValidationError(DomainError):
 
 class CopyExecutionError(DomainError):
     """Raised when the copy engine cannot start or complete successfully."""
+
+
+class DuplicateScanError(DomainError):
+    """Raised when duplicate scanning cannot complete successfully."""
+
+
+class OperationCancelledError(DomainError):
+    """Raised when a background operation is cancelled by the user."""

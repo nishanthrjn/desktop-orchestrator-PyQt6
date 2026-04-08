@@ -1,4 +1,4 @@
-﻿"""Use case for validating and starting a new copy job."""
+"""Use case for validating and starting a new direct copy job."""
 
 from __future__ import annotations
 
@@ -6,25 +6,27 @@ import logging
 from datetime import datetime
 from uuid import uuid4
 
+from app.application.services.active_operation_registry import ActiveOperationRegistry
 from app.domain.enums import JobStatus, MessageLevel
 from app.domain.errors import CopyExecutionError, ValidationError
 from app.domain.models import CopyJob, CopyProfile, CopyProgressEvent, CopyRequest, CopyResult
 from app.domain.ports import CopyExecutionEngine, EventCallback, FileSystemGateway
 from app.infrastructure.logging.log_paths import LogPathStrategy
 
-from .validate_copy_paths import ValidateCopyPathsUseCase
+from .validate_paths import ValidatePathsUseCase
 
 
 class StartCopyJobUseCase:
-    """Validate user inputs, prepare the job, and delegate execution to the copy engine."""
+    """Validate direct-copy inputs, prepare the job, and delegate to robocopy."""
 
     def __init__(
         self,
-        validator: ValidateCopyPathsUseCase,
+        validator: ValidatePathsUseCase,
         engine: CopyExecutionEngine,
         filesystem: FileSystemGateway,
         log_paths: LogPathStrategy,
         logger: logging.Logger,
+        active_operations: ActiveOperationRegistry | None = None,
         default_profile: CopyProfile | None = None,
     ) -> None:
         self._validator = validator
@@ -32,6 +34,7 @@ class StartCopyJobUseCase:
         self._filesystem = filesystem
         self._log_paths = log_paths
         self._logger = logger
+        self._active_operations = active_operations or ActiveOperationRegistry()
         self._default_profile = default_profile or CopyProfile()
 
     def execute(
@@ -52,7 +55,7 @@ class StartCopyJobUseCase:
         validation = self._validator.execute(source_text, destination_text)
         if not validation.can_start or validation.normalized_source is None or validation.normalized_destination is None:
             error_message = validation.first_error_message() or "The copy job could not be started."
-            self._logger.warning("Copy job validation failed: %s", error_message)
+            self._logger.warning("Direct copy validation failed: %s", error_message)
             raise ValidationError(error_message)
 
         source = validation.normalized_source
@@ -90,8 +93,9 @@ class StartCopyJobUseCase:
             ),
         )
 
+        operation_id = self._active_operations.activate(self._engine.cancel)
         self._logger.info(
-            "Starting copy job %s from %s to %s",
+            "Starting direct copy job %s from %s to %s",
             job.job_id,
             job.request.source,
             job.request.destination,
@@ -106,9 +110,13 @@ class StartCopyJobUseCase:
             )
         )
 
-        result = self._engine.execute(job, on_event)
+        try:
+            result = self._engine.execute(job, on_event)
+        finally:
+            self._active_operations.clear(operation_id)
+
         self._logger.info(
-            "Copy job %s finished with status=%s exit_code=%s log=%s",
+            "Direct copy job %s finished with status=%s exit_code=%s log=%s",
             result.job_id,
             result.status.value,
             result.exit_code,

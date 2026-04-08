@@ -1,23 +1,9 @@
-﻿"""Use case for cancelling a running copy job."""
+"""Backward-compatible import for active-operation cancellation."""
 
 from __future__ import annotations
 
-import logging
+from .cancel_active_operation import CancelActiveOperationUseCase
 
-from app.domain.ports import CopyExecutionEngine
+CancelCopyJobUseCase = CancelActiveOperationUseCase
 
-
-class CancelCopyJobUseCase:
-    """Request cancellation of the currently running copy engine operation."""
-
-    def __init__(self, executor: CopyExecutionEngine, logger: logging.Logger) -> None:
-        self._executor = executor
-        self._logger = logger
-
-    def execute(self) -> bool:
-        cancelled = self._executor.cancel()
-        if cancelled:
-            self._logger.info("Cancellation request forwarded to robocopy executor.")
-        else:
-            self._logger.info("Cancellation requested but no active robocopy job was running.")
-        return cancelled
+__all__ = ["CancelActiveOperationUseCase", "CancelCopyJobUseCase"]

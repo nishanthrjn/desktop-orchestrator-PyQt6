@@ -1,4 +1,4 @@
-﻿"""Ports used by the application and infrastructure layers."""
+"""Ports used by the application and infrastructure layers."""
 
 from __future__ import annotations
 
@@ -6,9 +6,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Protocol
 
-from .models import CopyJob, CopyProgressEvent, CopyResult
+from .enums import DuplicateDetectionMode
+from .models import CopyJob, CopyPlan, CopyProgressEvent, CopyResult, ScanProgressEvent, ScanResult
 
 EventCallback = Callable[[CopyProgressEvent], None]
+ScanEventCallback = Callable[[ScanProgressEvent], None]
+CancellationCheck = Callable[[], bool]
 
 
 class FileSystemGateway(Protocol):
@@ -31,7 +34,7 @@ class FileSystemGateway(Protocol):
 
 
 class CopyExecutionEngine(Protocol):
-    """Execution engine contract used by copy job use cases."""
+    """Execution engine contract used by direct copy job use cases."""
 
     def execute(self, job: CopyJob, on_event: EventCallback) -> CopyResult:
         """Run the copy job and emit progress events."""
@@ -41,3 +44,33 @@ class CopyExecutionEngine(Protocol):
 
     def is_running(self) -> bool:
         """Return True if the engine is executing a job."""
+
+
+class DuplicateScanService(Protocol):
+    """Infrastructure contract for staged duplicate detection."""
+
+    def scan(
+        self,
+        job_id: str,
+        source_root: Path,
+        destination_root: Path,
+        detection_mode: DuplicateDetectionMode,
+        log_file: Path,
+        on_event: ScanEventCallback,
+        is_cancelled: CancellationCheck,
+    ) -> ScanResult:
+        """Scan source files against the destination tree and classify each source file."""
+
+
+class SelectiveCopyExecutor(Protocol):
+    """Infrastructure contract for reviewed per-file copy execution."""
+
+    def execute(
+        self,
+        job_id: str,
+        plan: CopyPlan,
+        log_file: Path,
+        on_event: EventCallback,
+        is_cancelled: CancellationCheck,
+    ) -> CopyResult:
+        """Copy planned files while streaming progress events."""
