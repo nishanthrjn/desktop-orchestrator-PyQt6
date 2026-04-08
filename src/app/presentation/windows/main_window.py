@@ -1,17 +1,20 @@
-﻿"""Main desktop window for the Robocopy Orchestrator MVP."""
+"""Main desktop window for the Robocopy Orchestrator."""
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from datetime import datetime
 
 from PyQt6.QtCore import QThread, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence
 from PyQt6.QtWidgets import (
+    QComboBox,
     QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QMainWindow,
@@ -20,48 +23,67 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSizePolicy,
+    QTableView,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
-from app.application.use_cases.cancel_copy_job import CancelCopyJobUseCase
+from app.application.use_cases.cancel_active_operation import CancelActiveOperationUseCase
+from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
+from app.application.use_cases.scan_for_duplicates import ScanForDuplicatesUseCase
 from app.application.use_cases.start_copy_job import StartCopyJobUseCase
-from app.application.use_cases.validate_copy_paths import ValidateCopyPathsUseCase
-from app.domain.enums import JobStatus, MessageLevel
-from app.domain.models import CopyProgressEvent, CopyResult
+from app.application.use_cases.validate_paths import ValidatePathsUseCase
+from app.domain.enums import DuplicateDetectionMode, JobStatus, MessageLevel, OperationMode, OverwritePolicy
+from app.domain.models import CopyProgressEvent, CopyResult, CopySelection, ScanProgressEvent, ScanResult
+from app.presentation.models.duplicate_results_filter_model import DuplicateResultsFilterModel
+from app.presentation.models.duplicate_results_table_model import DuplicateResultsTableModel
 from app.presentation.viewmodels.main_window_view_model import MainWindowViewModel
 from app.presentation.workers.copy_worker import CopyWorker
+from app.presentation.workers.duplicate_scan_worker import DuplicateScanWorker
+from app.presentation.workers.selective_copy_worker import SelectiveCopyWorker
 
 
 class MainWindow(QMainWindow):
-    """Primary desktop window for configuring and running copy jobs."""
+    """Primary desktop window for direct copy and duplicate-aware review workflows."""
 
     cancel_requested = pyqtSignal()
 
     def __init__(
         self,
-        validator: ValidateCopyPathsUseCase,
+        validator: ValidatePathsUseCase,
         start_copy_job: StartCopyJobUseCase,
-        cancel_copy_job: CancelCopyJobUseCase,
+        scan_for_duplicates: ScanForDuplicatesUseCase,
+        execute_selective_copy: ExecuteSelectiveCopyUseCase,
+        cancel_active_operation: CancelActiveOperationUseCase,
         logger: logging.Logger,
     ) -> None:
         super().__init__()
         self._validator = validator
         self._start_copy_job = start_copy_job
-        self._cancel_copy_job = cancel_copy_job
+        self._scan_for_duplicates = scan_for_duplicates
+        self._execute_selective_copy = execute_selective_copy
+        self._cancel_active_operation = cancel_active_operation
         self._logger = logger
         self._view_model = MainWindowViewModel()
         self._latest_validation = self._validator.execute("", "")
+        self._scan_result: ScanResult | None = None
+        self._scan_context: tuple[str, str, DuplicateDetectionMode] | None = None
         self._worker_thread: QThread | None = None
-        self._worker: CopyWorker | None = None
+        self._worker: object | None = None
+        self._active_operation_kind: str | None = None
+
+        self._results_model = DuplicateResultsTableModel()
+        self._filter_model = DuplicateResultsFilterModel()
+        self._filter_model.setSourceModel(self._results_model)
 
         self.setWindowTitle("Robocopy Orchestrator")
-        self.resize(1100, 760)
-        self.setMinimumSize(920, 640)
+        self.resize(1320, 920)
+        self.setMinimumSize(1040, 760)
         self._build_ui()
         self._create_shortcuts()
         self._connect_signals()
+        self._set_mode(OperationMode.DIRECT_COPY)
         self._refresh_validation()
 
     def _build_ui(self) -> None:
@@ -77,19 +99,38 @@ class MainWindow(QMainWindow):
         title = QLabel("Robocopy Orchestrator")
         title.setObjectName("titleLabel")
         subtitle = QLabel(
-            "Reliable Windows folder copy for heavy transfers with a clean UI, live logs, and safe cancellation."
+            "Reliable Windows folder copy with direct robocopy mode and a review-first duplicate-aware workflow."
         )
         subtitle.setObjectName("subtitleLabel")
         header_layout.addWidget(title)
         header_layout.addWidget(subtitle)
         root_layout.addLayout(header_layout)
 
-        path_card = QFrame()
-        path_card.setObjectName("card")
-        path_layout = QGridLayout(path_card)
-        path_layout.setContentsMargins(20, 20, 20, 20)
-        path_layout.setHorizontalSpacing(12)
-        path_layout.setVerticalSpacing(10)
+        config_card = QFrame()
+        config_card.setObjectName("card")
+        config_layout = QGridLayout(config_card)
+        config_layout.setContentsMargins(20, 20, 20, 20)
+        config_layout.setHorizontalSpacing(12)
+        config_layout.setVerticalSpacing(10)
+
+        mode_label = QLabel("Operation Mode")
+        mode_label.setObjectName("sectionLabel")
+        self.operation_mode_combo = QComboBox()
+        self.operation_mode_combo.addItem(OperationMode.DIRECT_COPY.value, OperationMode.DIRECT_COPY)
+        self.operation_mode_combo.addItem(OperationMode.DUPLICATE_AWARE.value, OperationMode.DUPLICATE_AWARE)
+
+        detection_label = QLabel("Duplicate Matching")
+        detection_label.setObjectName("sectionLabel")
+        self.detection_mode_combo = QComboBox()
+        self.detection_mode_combo.addItem("Path-aware (same relative path)", DuplicateDetectionMode.PATH_AWARE)
+        self.detection_mode_combo.addItem("Global content search", DuplicateDetectionMode.GLOBAL_CONTENT)
+
+        overwrite_label = QLabel("Overwrite Policy")
+        overwrite_label.setObjectName("sectionLabel")
+        self.overwrite_policy_combo = QComboBox()
+        self.overwrite_policy_combo.addItem(OverwritePolicy.SKIP.value, OverwritePolicy.SKIP)
+        self.overwrite_policy_combo.addItem(OverwritePolicy.OVERWRITE.value, OverwritePolicy.OVERWRITE)
+        self.overwrite_policy_combo.addItem(OverwritePolicy.RENAME.value, OverwritePolicy.RENAME)
 
         source_label = QLabel("&Source Folder")
         source_label.setObjectName("sectionLabel")
@@ -111,18 +152,27 @@ class MainWindow(QMainWindow):
         self.destination_feedback_label = QLabel("Select a destination folder.")
         self.destination_feedback_label.setObjectName("feedbackLabel")
 
-        path_layout.addWidget(source_label, 0, 0)
-        path_layout.addWidget(self.source_input, 1, 0)
-        path_layout.addWidget(self.source_browse_button, 1, 1)
-        path_layout.addWidget(self.source_feedback_label, 2, 0, 1, 2)
+        config_layout.addWidget(mode_label, 0, 0)
+        config_layout.addWidget(self.operation_mode_combo, 1, 0)
+        config_layout.addWidget(detection_label, 0, 1)
+        config_layout.addWidget(self.detection_mode_combo, 1, 1)
+        config_layout.addWidget(overwrite_label, 0, 2)
+        config_layout.addWidget(self.overwrite_policy_combo, 1, 2)
 
-        path_layout.addWidget(destination_label, 3, 0)
-        path_layout.addWidget(self.destination_input, 4, 0)
-        path_layout.addWidget(self.destination_browse_button, 4, 1)
-        path_layout.addWidget(self.destination_feedback_label, 5, 0, 1, 2)
+        config_layout.addWidget(source_label, 2, 0)
+        config_layout.addWidget(self.source_input, 3, 0, 1, 2)
+        config_layout.addWidget(self.source_browse_button, 3, 2)
+        config_layout.addWidget(self.source_feedback_label, 4, 0, 1, 3)
 
-        path_layout.setColumnStretch(0, 1)
-        root_layout.addWidget(path_card)
+        config_layout.addWidget(destination_label, 5, 0)
+        config_layout.addWidget(self.destination_input, 6, 0, 1, 2)
+        config_layout.addWidget(self.destination_browse_button, 6, 2)
+        config_layout.addWidget(self.destination_feedback_label, 7, 0, 1, 3)
+
+        config_layout.setColumnStretch(0, 2)
+        config_layout.setColumnStretch(1, 2)
+        config_layout.setColumnStretch(2, 1)
+        root_layout.addWidget(config_card)
 
         status_card = QFrame()
         status_card.setObjectName("card")
@@ -142,7 +192,7 @@ class MainWindow(QMainWindow):
 
         log_label = QLabel("Job Log")
         log_label.setObjectName("metaLabel")
-        self.current_log_label = QLabel("A job log path will appear here when a copy starts.")
+        self.current_log_label = QLabel("A job log path will appear here when an operation starts.")
         self.current_log_label.setObjectName("metaLabel")
         self.current_log_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.current_log_label.setWordWrap(True)
@@ -154,6 +204,36 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(self.current_log_label, 3, 0, 1, 2)
         root_layout.addWidget(status_card)
 
+        self.summary_card = QFrame()
+        self.summary_card.setObjectName("card")
+        summary_layout = QGridLayout(self.summary_card)
+        summary_layout.setContentsMargins(20, 18, 20, 18)
+        summary_layout.setHorizontalSpacing(20)
+        summary_layout.setVerticalSpacing(10)
+
+        self.summary_labels: dict[str, QLabel] = {}
+        summary_keys = (
+            ("source", "Source Files"),
+            ("destination", "Destination Files"),
+            ("non_duplicate", "Non-Duplicates"),
+            ("duplicate", "Duplicates"),
+            ("conflict", "Conflicts"),
+            ("unreadable", "Unreadable"),
+            ("skipped", "Skipped"),
+            ("elapsed", "Elapsed"),
+        )
+        for index, (key, caption) in enumerate(summary_keys):
+            value_label = QLabel("-")
+            value_label.setObjectName("summaryValue")
+            caption_label = QLabel(caption)
+            caption_label.setObjectName("summaryCaption")
+            row = (index // 4) * 2
+            column = index % 4
+            summary_layout.addWidget(value_label, row, column)
+            summary_layout.addWidget(caption_label, row + 1, column)
+            self.summary_labels[key] = value_label
+        root_layout.addWidget(self.summary_card)
+
         progress_card = QFrame()
         progress_card.setObjectName("card")
         progress_layout = QVBoxLayout(progress_card)
@@ -164,9 +244,9 @@ class MainWindow(QMainWindow):
         progress_title.setObjectName("sectionLabel")
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(False)
-        self.progress_label = QLabel("Ready for a new copy job.")
+        self.progress_label = QLabel("Ready for a new file operation.")
         self.progress_label.setWordWrap(True)
-        self.current_item_label = QLabel("No copy activity yet.")
+        self.current_item_label = QLabel("No file activity yet.")
         self.current_item_label.setObjectName("metaLabel")
         self.current_item_label.setWordWrap(True)
 
@@ -176,22 +256,89 @@ class MainWindow(QMainWindow):
         progress_layout.addWidget(self.current_item_label)
         root_layout.addWidget(progress_card)
 
-        actions_layout = QHBoxLayout()
+        actions_card = QFrame()
+        actions_card.setObjectName("card")
+        actions_layout = QHBoxLayout(actions_card)
+        actions_layout.setContentsMargins(18, 14, 18, 14)
         actions_layout.setSpacing(12)
+
+        self.direct_actions_widget = QWidget()
+        direct_actions_layout = QHBoxLayout(self.direct_actions_widget)
+        direct_actions_layout.setContentsMargins(0, 0, 0, 0)
+        direct_actions_layout.setSpacing(12)
         self.start_button = QPushButton("Start Copy")
         self.start_button.setProperty("variant", "primary")
+        direct_actions_layout.addWidget(self.start_button)
+
+        self.duplicate_actions_widget = QWidget()
+        duplicate_actions_layout = QHBoxLayout(self.duplicate_actions_widget)
+        duplicate_actions_layout.setContentsMargins(0, 0, 0, 0)
+        duplicate_actions_layout.setSpacing(12)
+        self.scan_button = QPushButton("Scan for Duplicates")
+        self.scan_button.setProperty("variant", "primary")
+        self.copy_selected_button = QPushButton("Copy Selected")
+        self.copy_selected_button.setProperty("variant", "primary")
+        self.select_non_duplicates_button = QPushButton("Select All Non-Duplicates")
+        self.deselect_all_button = QPushButton("Deselect All")
+        filter_label = QLabel("Filter")
+        filter_label.setObjectName("metaLabel")
+        self.filter_combo = QComboBox()
+        self.filter_combo.addItems(["All", "Non-Duplicates", "Duplicates", "Conflicts", "Unreadable"])
+        duplicate_actions_layout.addWidget(self.scan_button)
+        duplicate_actions_layout.addWidget(self.copy_selected_button)
+        duplicate_actions_layout.addWidget(self.select_non_duplicates_button)
+        duplicate_actions_layout.addWidget(self.deselect_all_button)
+        duplicate_actions_layout.addWidget(filter_label)
+        duplicate_actions_layout.addWidget(self.filter_combo)
+
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setProperty("variant", "danger")
-        self.cancel_button.setEnabled(False)
         self.log_toggle_button = QToolButton()
         self.log_toggle_button.setCheckable(True)
         self.log_toggle_button.setChecked(True)
         self.log_toggle_button.setText("Hide Logs")
-        actions_layout.addWidget(self.start_button)
-        actions_layout.addWidget(self.cancel_button)
+
+        actions_layout.addWidget(self.direct_actions_widget)
+        actions_layout.addWidget(self.duplicate_actions_widget)
         actions_layout.addStretch(1)
+        actions_layout.addWidget(self.cancel_button)
         actions_layout.addWidget(self.log_toggle_button)
-        root_layout.addLayout(actions_layout)
+        root_layout.addWidget(actions_card)
+
+        self.results_card = QFrame()
+        self.results_card.setObjectName("card")
+        results_layout = QVBoxLayout(self.results_card)
+        results_layout.setContentsMargins(18, 18, 18, 18)
+        results_layout.setSpacing(12)
+
+        results_header = QLabel("Duplicate Review")
+        results_header.setObjectName("sectionLabel")
+        results_hint = QLabel(
+            "Review the scan results, keep the default non-duplicate selection, and copy only what you approve."
+        )
+        results_hint.setObjectName("metaLabel")
+        self.results_table = QTableView()
+        self.results_table.setModel(self._filter_model)
+        self.results_table.setAlternatingRowColors(True)
+        self.results_table.setSortingEnabled(False)
+        self.results_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
+        self.results_table.setSelectionMode(QTableView.SelectionMode.SingleSelection)
+        self.results_table.setEditTriggers(QTableView.EditTrigger.SelectedClicked)
+        self.results_table.verticalHeader().setVisible(False)
+        header = self.results_table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+
+        results_layout.addWidget(results_header)
+        results_layout.addWidget(results_hint)
+        results_layout.addWidget(self.results_table)
+        root_layout.addWidget(self.results_card, stretch=1)
 
         self.log_panel = QFrame()
         self.log_panel.setObjectName("card")
@@ -204,7 +351,7 @@ class MainWindow(QMainWindow):
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.document().setMaximumBlockCount(5000)
-        self.log_view.setPlaceholderText("Live robocopy output will appear here.")
+        self.log_view.setPlaceholderText("Live robocopy, scan, and selective copy output will appear here.")
         log_layout.addWidget(log_header)
         log_layout.addWidget(self.log_view)
         root_layout.addWidget(self.log_panel, stretch=1)
@@ -221,13 +368,22 @@ class MainWindow(QMainWindow):
         self.addAction(browse_destination_action)
 
     def _connect_signals(self) -> None:
-        self.source_input.textChanged.connect(self._refresh_validation)
-        self.destination_input.textChanged.connect(self._refresh_validation)
+        self.source_input.textChanged.connect(self._on_inputs_changed)
+        self.destination_input.textChanged.connect(self._on_inputs_changed)
+        self.operation_mode_combo.currentIndexChanged.connect(self._on_operation_mode_changed)
+        self.detection_mode_combo.currentIndexChanged.connect(self._on_detection_mode_changed)
+        self.overwrite_policy_combo.currentIndexChanged.connect(self._render_state)
         self.source_browse_button.clicked.connect(self._browse_source)
         self.destination_browse_button.clicked.connect(self._browse_destination)
-        self.start_button.clicked.connect(self._start_copy)
-        self.cancel_button.clicked.connect(self._cancel_copy)
+        self.start_button.clicked.connect(self._start_direct_copy)
+        self.scan_button.clicked.connect(self._start_duplicate_scan)
+        self.copy_selected_button.clicked.connect(self._start_selective_copy)
+        self.select_non_duplicates_button.clicked.connect(self._select_all_non_duplicates)
+        self.deselect_all_button.clicked.connect(self._deselect_all)
+        self.filter_combo.currentTextChanged.connect(self._filter_model.set_filter_name)
+        self.cancel_button.clicked.connect(self._cancel_active_operation)
         self.log_toggle_button.toggled.connect(self._toggle_log_panel)
+        self._results_model.selection_changed.connect(self._render_state)
 
     def _browse_source(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "Select Source Folder", self.source_input.text() or "")
@@ -235,20 +391,30 @@ class MainWindow(QMainWindow):
             self.source_input.setText(directory)
 
     def _browse_destination(self) -> None:
-        directory = QFileDialog.getExistingDirectory(
-            self,
-            "Select Destination Folder",
-            self.destination_input.text() or "",
-        )
+        directory = QFileDialog.getExistingDirectory(self, "Select Destination Folder", self.destination_input.text() or "")
         if directory:
             self.destination_input.setText(directory)
+
+    def _on_inputs_changed(self) -> None:
+        self._refresh_validation()
+        self._invalidate_scan_result_if_stale()
+
+    def _on_operation_mode_changed(self) -> None:
+        mode = self.operation_mode_combo.currentData()
+        if isinstance(mode, OperationMode):
+            self._set_mode(mode)
+        self._render_state()
+
+    def _on_detection_mode_changed(self) -> None:
+        self._invalidate_scan_result_if_stale(force=True)
+        self._render_state()
 
     def _refresh_validation(self) -> None:
         self._latest_validation = self._validator.execute(self.source_input.text(), self.destination_input.text())
         self._view_model.apply_validation(self._latest_validation)
         self._render_state()
 
-    def _start_copy(self) -> None:
+    def _start_direct_copy(self) -> None:
         self._refresh_validation()
         if not self._latest_validation.can_start:
             self._show_message(
@@ -271,37 +437,91 @@ class MainWindow(QMainWindow):
                 return
 
         self.log_view.clear()
-        self._append_log("Preparing copy job.")
-        self._view_model.set_status(JobStatus.VALIDATING, "Preparing the copy job.", MessageLevel.INFO)
+        self._append_log("Preparing direct copy job.")
+        self._view_model.set_status(JobStatus.VALIDATING, "Preparing the direct copy job.", MessageLevel.INFO)
         self._render_state()
 
-        self._worker_thread = QThread(self)
-        self._worker = CopyWorker(
+        worker = CopyWorker(
             start_copy_job=self._start_copy_job,
-            cancel_copy_job=self._cancel_copy_job,
+            cancel_copy_job=self._cancel_active_operation,
             source_text=self.source_input.text(),
             destination_text=self.destination_input.text(),
             create_destination=create_destination,
         )
-        self._worker.moveToThread(self._worker_thread)
+        self._start_worker(worker, kind="direct-copy")
 
-        self._worker_thread.started.connect(self._worker.run)
-        self._worker.progress.connect(self._on_worker_progress)
-        self._worker.completed.connect(self._on_worker_completed)
-        self._worker.failed.connect(self._on_worker_failed)
-        self._worker.finished.connect(self._worker_thread.quit)
-        self._worker.finished.connect(self._worker.deleteLater)
+    def _start_duplicate_scan(self) -> None:
+        self._refresh_validation()
+        if not self._latest_validation.can_start:
+            self._show_message(
+                title="Invalid Scan Request",
+                text=self._latest_validation.first_error_message() or "Select valid source and destination folders.",
+                icon=QMessageBox.Icon.Warning,
+            )
+            return
+
+        self.log_view.clear()
+        self._results_model.clear()
+        self._scan_result = None
+        self._append_log("Preparing duplicate-aware scan.")
+        self._view_model.set_status(JobStatus.VALIDATING, "Preparing the duplicate-aware scan.", MessageLevel.INFO)
+        self._reset_summary()
+        self._render_state()
+
+        worker = DuplicateScanWorker(
+            scan_for_duplicates=self._scan_for_duplicates,
+            cancel_active_operation=self._cancel_active_operation,
+            source_text=self.source_input.text(),
+            destination_text=self.destination_input.text(),
+            detection_mode=self._selected_detection_mode(),
+        )
+        self._start_worker(worker, kind="scan")
+
+    def _start_selective_copy(self) -> None:
+        if self._scan_result is None or not self._results_model.selected_count():
+            return
+
+        selection = CopySelection(
+            selected_items=self._results_model.selected_items(),
+            destination_root=self._latest_validation.normalized_destination or Path(self.destination_input.text()),
+            overwrite_policy=self._selected_overwrite_policy(),
+        )
+        self._append_log("Building selective copy plan from reviewed scan results.")
+        self._view_model.set_status(JobStatus.BUILDING_COPY_PLAN, "Building the selective copy plan.", MessageLevel.INFO)
+        self._render_state()
+
+        worker = SelectiveCopyWorker(
+            execute_selective_copy=self._execute_selective_copy,
+            cancel_active_operation=self._cancel_active_operation,
+            selection=selection,
+        )
+        self._start_worker(worker, kind="selective-copy")
+
+    def _start_worker(self, worker: object, kind: str) -> None:
+        self._worker_thread = QThread(self)
+        self._worker = worker
+        self._active_operation_kind = kind
+        assert self._worker_thread is not None
+        worker.moveToThread(self._worker_thread)
+        self._worker_thread.started.connect(worker.run)
+        worker.progress.connect(self._on_worker_progress)
+        worker.completed.connect(self._on_worker_completed)
+        if hasattr(worker, "cancelled"):
+            worker.cancelled.connect(self._on_worker_cancelled)
+        worker.failed.connect(self._on_worker_failed)
+        worker.finished.connect(self._worker_thread.quit)
+        worker.finished.connect(worker.deleteLater)
         self._worker_thread.finished.connect(self._on_worker_thread_finished)
         self._worker_thread.finished.connect(self._worker_thread.deleteLater)
-        self.cancel_requested.connect(self._worker.request_cancel)
+        self.cancel_requested.connect(worker.request_cancel)
         self._worker_thread.start()
 
-    def _cancel_copy(self) -> None:
+    def _cancel_active_operation(self) -> None:
         if self._worker is None:
             return
-        self._logger.info("User requested copy cancellation from the UI.")
-        self._append_log("Cancellation requested.")
-        self._view_model.set_status(JobStatus.CANCELLING, "Stopping robocopy safely.", MessageLevel.WARNING)
+        self._logger.info("User requested cancellation from the UI.")
+        self._append_log("Cancellation requested.", level=MessageLevel.WARNING)
+        self._view_model.set_status(JobStatus.CANCELLING, "Stopping the active operation safely.", MessageLevel.WARNING)
         self._render_state()
         self.cancel_requested.emit()
 
@@ -309,28 +529,65 @@ class MainWindow(QMainWindow):
         self.log_panel.setVisible(visible)
         self.log_toggle_button.setText("Hide Logs" if visible else "Show Logs")
 
-    def _on_worker_progress(self, event: CopyProgressEvent) -> None:
-        self._view_model.apply_event(event)
-        self._append_log(event.raw_line or event.message, level=event.level)
+    def _select_all_non_duplicates(self) -> None:
+        self._results_model.select_all_non_duplicates()
+
+    def _deselect_all(self) -> None:
+        self._results_model.deselect_all()
+
+    def _on_worker_progress(self, event: object) -> None:
+        if isinstance(event, ScanProgressEvent):
+            self._view_model.apply_scan_event(event)
+            self._append_log(event.message, level=event.level)
+        elif isinstance(event, CopyProgressEvent):
+            self._view_model.apply_copy_event(event)
+            self._append_log(event.raw_line or event.message, level=event.level)
         self._render_state()
 
-    def _on_worker_completed(self, result: CopyResult) -> None:
-        self._view_model.apply_result(result)
-        self._logger.info("Worker completed job %s", result.job_id)
+    def _on_worker_completed(self, payload: object) -> None:
+        if isinstance(payload, ScanResult):
+            self._scan_result = payload
+            self._results_model.set_scan_result(payload)
+            self._scan_context = self._current_scan_context()
+            self._view_model.apply_scan_result(payload)
+            self._update_summary(payload)
+        elif isinstance(payload, CopyResult):
+            copied_files = payload.copied_files
+            self._view_model.apply_copy_result(payload)
+            if self._active_operation_kind == "selective-copy" and copied_files > 0:
+                self._invalidate_scan_result(force=True)
+        self._render_state()
+        self._refresh_validation()
+
+    def _on_worker_cancelled(self, message: str) -> None:
+        self._logger.info("Worker cancelled: %s", message)
+        self._append_log(message, level=MessageLevel.WARNING)
+        self._view_model.apply_cancelled(message)
         self._render_state()
         self._refresh_validation()
 
     def _on_worker_failed(self, message: str) -> None:
         self._logger.error("Worker failed: %s", message)
         self._append_log(message, level=MessageLevel.ERROR)
-        self._view_model.set_status(JobStatus.FAILED, message, MessageLevel.ERROR)
+        status = JobStatus.SCAN_FAILED if self._active_operation_kind == "scan" else JobStatus.FAILED
+        self._view_model.apply_failed(status, message)
         self._render_state()
         self._refresh_validation()
-        self._show_message(title="Copy Failed", text=message, icon=QMessageBox.Icon.Critical)
+        self._show_message(
+            title="Scan Failed" if self._active_operation_kind == "scan" else "Copy Failed",
+            text=message,
+            icon=QMessageBox.Icon.Critical,
+        )
 
     def _on_worker_thread_finished(self) -> None:
+        if self._worker is not None:
+            try:
+                self.cancel_requested.disconnect(self._worker.request_cancel)
+            except Exception:
+                pass
         self._worker = None
         self._worker_thread = None
+        self._active_operation_kind = None
 
     def _render_state(self) -> None:
         state = self._view_model.state
@@ -345,26 +602,95 @@ class MainWindow(QMainWindow):
         self._set_badge_tone(state.status_level)
         self.status_message_label.setText(state.status_message)
         self.current_log_label.setText(state.current_log_path)
-
-        if state.is_busy:
-            self.progress_bar.setRange(0, 0)
-        else:
-            self.progress_bar.setRange(0, 1)
-            self.progress_bar.setValue(1 if state.status in {JobStatus.COMPLETED, JobStatus.CANCELLED} else 0)
-
-        progress_message = state.progress_message
-        if state.last_percent is not None and state.status in {JobStatus.RUNNING, JobStatus.CANCELLING}:
-            progress_message = f"{progress_message} Last reported file progress: {state.last_percent}%."
-        self.progress_label.setText(progress_message)
+        self.progress_label.setText(state.progress_message)
         self.current_item_label.setText(state.current_item)
 
-        is_editable = state.status not in {JobStatus.VALIDATING, JobStatus.RUNNING, JobStatus.CANCELLING}
-        self.source_input.setEnabled(is_editable)
-        self.destination_input.setEnabled(is_editable)
-        self.source_browse_button.setEnabled(is_editable)
-        self.destination_browse_button.setEnabled(is_editable)
-        self.start_button.setEnabled(state.can_start)
-        self.cancel_button.setEnabled(state.can_cancel)
+        if state.is_busy and state.last_percent is None:
+            self.progress_bar.setRange(0, 0)
+        else:
+            self.progress_bar.setRange(0, 100)
+            if state.last_percent is not None:
+                self.progress_bar.setValue(state.last_percent)
+            elif state.status in {JobStatus.COMPLETED, JobStatus.SCAN_COMPLETED}:
+                self.progress_bar.setValue(100)
+            else:
+                self.progress_bar.setValue(0)
+
+        is_busy = state.is_busy
+        is_direct_mode = self._selected_operation_mode() == OperationMode.DIRECT_COPY
+        has_scan_results = self._scan_result is not None and self._results_model.has_results()
+        can_validate = self._latest_validation.can_start and not is_busy
+
+        self.direct_actions_widget.setVisible(is_direct_mode)
+        self.duplicate_actions_widget.setVisible(not is_direct_mode)
+        self.summary_card.setVisible(not is_direct_mode)
+        self.results_card.setVisible(not is_direct_mode)
+        self.detection_mode_combo.setEnabled(not is_direct_mode and not is_busy)
+        self.overwrite_policy_combo.setEnabled(not is_direct_mode and not is_busy)
+
+        self.source_input.setEnabled(not is_busy)
+        self.destination_input.setEnabled(not is_busy)
+        self.source_browse_button.setEnabled(not is_busy)
+        self.destination_browse_button.setEnabled(not is_busy)
+
+        self.start_button.setEnabled(is_direct_mode and can_validate)
+        self.scan_button.setEnabled((not is_direct_mode) and can_validate)
+        self.copy_selected_button.setEnabled((not is_direct_mode) and (not is_busy) and has_scan_results and self._results_model.selected_count() > 0)
+        self.select_non_duplicates_button.setEnabled((not is_direct_mode) and has_scan_results and not is_busy)
+        self.deselect_all_button.setEnabled((not is_direct_mode) and has_scan_results and not is_busy)
+        self.filter_combo.setEnabled((not is_direct_mode) and has_scan_results and not is_busy)
+        self.cancel_button.setEnabled(is_busy and self._worker is not None)
+
+    def _set_mode(self, mode: OperationMode) -> None:
+        index = self.operation_mode_combo.findData(mode)
+        if index >= 0 and self.operation_mode_combo.currentIndex() != index:
+            self.operation_mode_combo.setCurrentIndex(index)
+
+    def _update_summary(self, scan_result: ScanResult) -> None:
+        summary = scan_result.summary
+        self.summary_labels["source"].setText(str(summary.total_source_files))
+        self.summary_labels["destination"].setText(str(summary.total_destination_files))
+        self.summary_labels["non_duplicate"].setText(str(summary.non_duplicate_count))
+        self.summary_labels["duplicate"].setText(str(summary.duplicate_count))
+        self.summary_labels["conflict"].setText(str(summary.conflict_count))
+        self.summary_labels["unreadable"].setText(str(summary.unreadable_count))
+        self.summary_labels["skipped"].setText(str(summary.skipped_count))
+        self.summary_labels["elapsed"].setText(f"{summary.elapsed_time:.2f}s")
+
+    def _reset_summary(self) -> None:
+        for label in self.summary_labels.values():
+            label.setText("-")
+
+    def _invalidate_scan_result_if_stale(self, *, force: bool = False) -> None:
+        if self._scan_result is None:
+            return
+        current_context = self._current_scan_context()
+        if force or self._scan_context != current_context:
+            self._invalidate_scan_result(force=True)
+
+    def _invalidate_scan_result(self, *, force: bool) -> None:
+        if self._scan_result is None and not force:
+            return
+        self._scan_result = None
+        self._scan_context = None
+        self._results_model.clear()
+        self._reset_summary()
+
+    def _current_scan_context(self) -> tuple[str, str, DuplicateDetectionMode]:
+        return (
+            self.source_input.text().strip(),
+            self.destination_input.text().strip(),
+            self._selected_detection_mode(),
+        )
+
+    def _selected_operation_mode(self) -> OperationMode:
+        return self.operation_mode_combo.currentData() or OperationMode.DIRECT_COPY
+
+    def _selected_detection_mode(self) -> DuplicateDetectionMode:
+        return self.detection_mode_combo.currentData() or DuplicateDetectionMode.PATH_AWARE
+
+    def _selected_overwrite_policy(self) -> OverwritePolicy:
+        return self.overwrite_policy_combo.currentData() or OverwritePolicy.SKIP
 
     def _set_badge_tone(self, level: MessageLevel) -> None:
         self.status_badge.setProperty("tone", level.value)
@@ -395,13 +721,13 @@ class MainWindow(QMainWindow):
         if self._worker_thread is not None and self._worker_thread.isRunning():
             choice = QMessageBox.question(
                 self,
-                "Copy Still Running",
-                "A copy operation is still running. Cancel it and keep the window open until the process stops?",
+                "Operation Still Running",
+                "A file operation is still running. Cancel it and keep the window open until the process stops?",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
             if choice == QMessageBox.StandardButton.Yes:
-                self._cancel_copy()
+                self._cancel_active_operation()
             event.ignore()
             return
         super().closeEvent(event)

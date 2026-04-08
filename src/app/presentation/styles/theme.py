@@ -1,4 +1,4 @@
-﻿"""Premium dark theme for the desktop application."""
+"""Premium dark theme for the desktop application."""
 
 from __future__ import annotations
 
@@ -86,15 +86,34 @@ def apply_dark_theme(app: QApplication) -> None:
             background-color: #1b2533;
             color: #9fc0ff;
         }
-        QLineEdit {
+        QLabel#summaryValue {
+            font-size: 16px;
+            font-weight: 600;
+            color: #fbfcfd;
+        }
+        QLabel#summaryCaption {
+            color: #97a1af;
+            font-size: 11px;
+        }
+        QLineEdit, QComboBox {
             background-color: #12151a;
             border: 1px solid #2a3038;
             border-radius: 10px;
             padding: 11px 13px;
             selection-background-color: #4b8cff;
         }
-        QLineEdit:focus {
+        QLineEdit:focus, QComboBox:focus {
             border: 1px solid #4b8cff;
+        }
+        QComboBox::drop-down {
+            border: 0px;
+            width: 22px;
+        }
+        QComboBox QAbstractItemView {
+            background-color: #171a20;
+            border: 1px solid #2a3038;
+            selection-background-color: #26364f;
+            selection-color: #f3f5f7;
         }
         QPushButton, QToolButton {
             background-color: #1a1f27;
@@ -142,12 +161,26 @@ def apply_dark_theme(app: QApplication) -> None:
             background-color: #4b8cff;
             border-radius: 8px;
         }
-        QPlainTextEdit {
+        QPlainTextEdit, QTableView {
             background-color: #101319;
             border: 1px solid #252c36;
             border-radius: 12px;
             padding: 10px;
             color: #dfe6ee;
+            gridline-color: #20252d;
+            alternate-background-color: #131820;
+        }
+        QHeaderView::section {
+            background-color: #161a21;
+            color: #aeb9c8;
+            border: 0px;
+            border-bottom: 1px solid #252c36;
+            padding: 8px;
+            font-weight: 600;
+        }
+        QTableView::item:selected {
+            background-color: #223042;
+            color: #f7fbff;
         }
         QMessageBox {
             background-color: #0f1115;

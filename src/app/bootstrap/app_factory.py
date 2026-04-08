@@ -1,4 +1,4 @@
-﻿"""Composition root for the desktop application."""
+"""Composition root for the desktop application."""
 
 from __future__ import annotations
 
@@ -6,11 +6,19 @@ from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
-from app.application.use_cases.cancel_copy_job import CancelCopyJobUseCase
+from app.application.services.active_operation_registry import ActiveOperationRegistry
+from app.application.use_cases.build_copy_plan import BuildCopyPlanUseCase
+from app.application.use_cases.cancel_active_operation import CancelActiveOperationUseCase
+from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
+from app.application.use_cases.scan_for_duplicates import ScanForDuplicatesUseCase
 from app.application.use_cases.start_copy_job import StartCopyJobUseCase
-from app.application.use_cases.validate_copy_paths import ValidateCopyPathsUseCase
+from app.application.use_cases.validate_paths import ValidatePathsUseCase
+from app.infrastructure.duplicates.scanner import DuplicateScanner
 from app.infrastructure.filesystem.local_filesystem import LocalFileSystem
+from app.infrastructure.filesystem.selective_copy_service import BufferedSelectiveCopyService
+from app.infrastructure.hashing.content_hasher import ContentHasher
 from app.infrastructure.logging.log_paths import LogPathStrategy
+from app.infrastructure.logging.operation_log_writer import OperationLogWriter
 from app.infrastructure.robocopy.command_builder import RobocopyCommandBuilder
 from app.infrastructure.robocopy.executor import RobocopyExecutor
 from app.infrastructure.robocopy.output_parser import RobocopyOutputParser
@@ -33,24 +41,52 @@ def build_application() -> tuple[QApplication, MainWindow]:
     logger = configure_logging(log_paths)
 
     filesystem = LocalFileSystem()
-    validator = ValidateCopyPathsUseCase(filesystem)
+    validator = ValidatePathsUseCase(filesystem)
+    active_operations = ActiveOperationRegistry()
+
     parser = RobocopyOutputParser()
     command_builder = RobocopyCommandBuilder()
-    executor = RobocopyExecutor(command_builder, parser, filesystem, logger)
-
+    robocopy_executor = RobocopyExecutor(command_builder, parser, filesystem, logger)
     start_copy_job = StartCopyJobUseCase(
         validator=validator,
-        engine=executor,
+        engine=robocopy_executor,
         filesystem=filesystem,
         log_paths=log_paths,
         logger=logger,
+        active_operations=active_operations,
     )
-    cancel_copy_job = CancelCopyJobUseCase(executor=executor, logger=logger)
+
+    operation_log_writer = OperationLogWriter(filesystem)
+    duplicate_scanner = DuplicateScanner(
+        filesystem=filesystem,
+        hasher=ContentHasher(filesystem),
+        log_writer=operation_log_writer,
+    )
+    scan_for_duplicates = ScanForDuplicatesUseCase(
+        validator=validator,
+        scanner=duplicate_scanner,
+        active_operations=active_operations,
+        log_paths=log_paths,
+        logger=logger,
+    )
+
+    build_copy_plan = BuildCopyPlanUseCase(filesystem)
+    selective_copy_service = BufferedSelectiveCopyService(filesystem, operation_log_writer)
+    execute_selective_copy = ExecuteSelectiveCopyUseCase(
+        build_copy_plan=build_copy_plan,
+        executor=selective_copy_service,
+        active_operations=active_operations,
+        log_paths=log_paths,
+        logger=logger,
+    )
+    cancel_active_operation = CancelActiveOperationUseCase(active_operations=active_operations, logger=logger)
 
     window = MainWindow(
         validator=validator,
         start_copy_job=start_copy_job,
-        cancel_copy_job=cancel_copy_job,
+        scan_for_duplicates=scan_for_duplicates,
+        execute_selective_copy=execute_selective_copy,
+        cancel_active_operation=cancel_active_operation,
         logger=logger,
     )
     return qt_app, window
