@@ -1,24 +1,75 @@
 # Robocopy Orchestrator
 
-Robocopy Orchestrator is a Windows-first PyQt6 desktop application for reliable large-folder copy operations. It is intentionally scoped as a clean MVP while keeping architecture boundaries ready for future desktop orchestration features such as queued jobs, multiple engines, scheduling, and plugins.
+Robocopy Orchestrator is a Windows-first PyQt6 desktop application for reliable folder copy operations. It now supports both fast whole-folder robocopy jobs and a duplicate-aware review workflow for selectively copying only approved non-duplicate files.
 
 ## Highlights
 
-- Uses Windows `robocopy` as the copy engine
-- Keeps the UI responsive with a `QThread` + `QObject` worker pattern
-- Streams live robocopy output into the application
-- Persists structured app logs and raw per-job robocopy logs
-- Supports safe process cancellation with explicit user feedback
-- Separates Presentation, Application, Domain, and Infrastructure layers
+- Direct Copy mode keeps the existing robocopy-based whole-folder workflow.
+- Duplicate-Aware Copy mode scans source versus destination before copying.
+- Exact duplicates are defined by matching file content, not filename or modified time.
+- Duplicate detection uses staged verification: candidate filtering, partial fingerprinting, then full hashing only when needed.
+- Selective copy uses a buffered Python copy service with cancellation, logging, and overwrite policy support.
+- The UI stays responsive with dedicated worker objects and `QThread` orchestration.
+- The codebase remains separated into Presentation, Application, Domain, and Infrastructure layers.
+
+## Operation Modes
+
+### Direct Copy
+
+Direct Copy preserves the existing MVP behavior:
+
+- validate source and destination folders
+- prompt to create a missing destination folder
+- execute robocopy in the background
+- stream live output into the UI and a job log
+- support cancellation through the active-operation registry
+
+Default robocopy profile:
+
+```powershell
+robocopy "<source>" "<destination>" /E /Z /MT:16 /R:2 /W:3 /TEE /LOG:<logfile>
+```
+
+### Duplicate-Aware Copy
+
+Duplicate-Aware Copy adds a review-first flow:
+
+1. Validate source and destination paths.
+2. Scan the destination tree using staged duplicate detection.
+3. Classify each source file as Non-Duplicate, Exact Duplicate, Conflict, Unreadable, or Skipped.
+4. Show the scan result in a review table.
+5. Preselect only non-duplicate files.
+6. Build a copy plan and copy only the reviewed non-duplicate files.
+
+The review table includes selection, source paths, size, classification, destination match, match reason, and copy action/status.
+
+## Duplicate Definition and Detection Strategy
+
+An exact duplicate means the source and destination file contents are the same.
+
+The duplicate-aware scan uses a staged pipeline:
+
+1. Cheap candidate filtering using file size and optional same-relative-path lookup.
+2. Partial fingerprinting using BLAKE2b over the first and last chunks.
+3. Full-file hashing only for candidates that survive the partial fingerprint stage.
+
+Matching modes:
+
+- `Path-aware`: compare the source file against the destination file at the same relative path. This is the default.
+- `Global content`: try the same-relative-path comparison first, then search the destination tree for same-size files with matching content anywhere.
+
+Conflict handling:
+
+- If the same relative path exists but the contents differ, the file is classified as `Conflict` even if the same content also exists somewhere else in the destination tree.
 
 ## Architecture Summary
 
-- Presentation layer: PyQt6 window composition, widget state, signals/slots, worker lifecycle, theme
-- Application layer: path validation, job start orchestration, cancellation use case
-- Domain layer: copy job models, validation/result models, status enums, engine/filesystem ports
-- Infrastructure layer: local filesystem access, robocopy command building/execution, output parsing, logging path strategy
+- Presentation: PyQt6 widgets, table models, worker objects, view state mapping, and signal wiring.
+- Application: path validation, duplicate scan orchestration, copy-plan generation, selective-copy orchestration, and shared cancellation registration.
+- Domain: operation modes, classifications, scan results, copy plans, selection models, progress events, and result models.
+- Infrastructure: local filesystem access, staged hashing, destination indexing, duplicate scanning, buffered selective copy, robocopy execution, and log persistence.
 
-The MVP intentionally keeps a single active execution engine instance for one running copy job at a time. That keeps cancellation straightforward today while leaving clean seams for future queue managers or engine registries.
+See [docs/architecture.md](docs/architecture.md) for the runtime flow and layer responsibilities.
 
 ## Project Structure
 
@@ -30,6 +81,9 @@ src/
       app_factory.py
       logging_config.py
     presentation/
+      models/
+        duplicate_results_filter_model.py
+        duplicate_results_table_model.py
       styles/
         theme.py
       viewmodels/
@@ -38,28 +92,47 @@ src/
         main_window.py
       workers/
         copy_worker.py
+        duplicate_scan_worker.py
+        selective_copy_worker.py
     application/
+      services/
+        active_operation_registry.py
       use_cases/
-        cancel_copy_job.py
+        build_copy_plan.py
+        cancel_active_operation.py
+        execute_selective_copy.py
+        scan_for_duplicates.py
         start_copy_job.py
-        validate_copy_paths.py
+        validate_paths.py
     domain/
       enums.py
       errors.py
       models.py
       ports.py
     infrastructure/
+      duplicates/
+        candidate_index.py
+        scanner.py
       filesystem/
         local_filesystem.py
+        selective_copy_service.py
+      hashing/
+        content_hasher.py
       logging/
         log_paths.py
+        operation_log_writer.py
       robocopy/
         command_builder.py
         executor.py
         output_parser.py
 tests/
+  test_build_copy_plan.py
   test_command_builder.py
+  test_content_hasher.py
+  test_duplicate_candidate_index.py
+  test_duplicate_scan.py
   test_output_parser.py
+  test_selective_copy_service.py
   test_start_copy_job.py
   test_validation.py
 ```
@@ -99,46 +172,35 @@ robocopy-orchestrator
 python -m unittest discover -s tests -v
 ```
 
-## Robocopy Profile
-
-The application uses this default profile and adds `/TEE` so output can be written to the per-job log file and streamed live into the UI at the same time:
-
-```powershell
-robocopy "<source>" "<destination>" /E /Z /MT:16 /R:2 /W:3 /TEE /LOG:<logfile>
-```
-
-This is the maintainable tradeoff chosen for the MVP because live UI streaming and file persistence are both product requirements.
-
 ## Logging Strategy
 
 - Structured application logs: `logs/app/app-YYYY-MM-DD.log`
-- Raw robocopy job logs: `logs/jobs/copy-YYYYMMDD-HHMMSS-<id>.log`
+- Direct copy job logs: `logs/jobs/copy-YYYYMMDD-HHMMSS-<id>.log`
+- Duplicate scan job logs: `logs/jobs/scan-YYYYMMDD-HHMMSS-<id>.log`
+- Selective copy job logs: `logs/jobs/selective-copy-YYYYMMDD-HHMMSS-<id>.log`
 
-The UI surfaces the active job log path while the job is running so support and troubleshooting stay simple.
+The UI surfaces the active operation log path while work is in progress so support and troubleshooting stay simple.
 
 ## Cancellation Notes
 
-Cancellation stops the running robocopy process and updates the job state to `Cancelled`. Because robocopy performs real file operations, cancellation does not roll back files that were already copied before the stop request was processed. The default `/Z` restartable mode helps make interrupted copies safer to resume manually.
+- Direct copy cancellation stops the running robocopy process.
+- Duplicate scan cancellation stops the staged scan loop.
+- Selective copy cancellation stops the buffered Python copy loop.
+- Cancellation does not roll back files already copied before the stop request was processed.
 
-## Packaging Notes
+## Known Limitations
 
-The project is ready to move toward a Windows executable build with tools such as PyInstaller:
+- v1 does not include persistent hash caching.
+- Exclusion patterns are not surfaced in the UI yet.
+- Symbolic links and junctions are skipped during duplicate-aware scanning.
+- Duplicate-aware copying is intentionally selective and reviewed; it does not try to mirror full trees.
+- A runtime environment must have `PyQt6` installed to launch the desktop UI.
 
-```powershell
-pyinstaller --name RobocopyOrchestrator --noconsole src\app\main.py
-```
+## Future Extension Points
 
-Recommended next packaging steps:
-
-- include an application icon and version metadata
-- add a Windows manifest and installer
-- validate robocopy availability and long-path policy in packaged environments
-- redirect the log base directory to `%LOCALAPPDATA%\RobocopyOrchestrator\logs`
-
-## Future Extension Recommendations
-
-- introduce a `JobRepository` for job history and queued execution
-- replace the single active executor with an engine registry keyed by job type
-- add configuration profiles for thread count, retries, and mirror/sync modes
-- add scheduling and background service integration
-- add plugin discovery for future task modules such as sync, compression, and backup
+- queued operations and a desktop job orchestrator
+- scheduled execution
+- multiple job types beyond direct and duplicate-aware copy
+- hash caching and incremental rescans
+- sync, backup, and conflict-resolution workflows
+- plugin-driven operation modules
