@@ -29,16 +29,25 @@ def apply_dark_theme(app: QApplication) -> None:
     app.setStyleSheet(
         """
         QWidget {
-            background-color: #0f1115;
             color: #f3f5f7;
         }
-        QMainWindow {
+        QMainWindow,
+        QWidget#windowRoot,
+        QWidget#windowViewport,
+        QWidget#windowContent,
+        QScrollArea {
             background-color: #0f1115;
+        }
+        QScrollArea {
+            border: none;
         }
         QFrame#card {
             background-color: #171a20;
             border: 1px solid #262b34;
             border-radius: 14px;
+        }
+        QLabel {
+            background-color: transparent;
         }
         QLabel#titleLabel {
             font-size: 22px;
@@ -99,7 +108,8 @@ def apply_dark_theme(app: QApplication) -> None:
             background-color: #12151a;
             border: 1px solid #2a3038;
             border-radius: 10px;
-            padding: 11px 13px;
+            padding: 9px 13px;
+            min-height: 20px;
             selection-background-color: #4b8cff;
         }
         QLineEdit:focus, QComboBox:focus {
@@ -120,7 +130,7 @@ def apply_dark_theme(app: QApplication) -> None:
             border: 1px solid #2a3038;
             border-radius: 10px;
             padding: 10px 14px;
-            min-height: 18px;
+            min-height: 20px;
         }
         QPushButton:hover, QToolButton:hover {
             background-color: #202631;

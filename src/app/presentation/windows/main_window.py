@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QScrollArea,
     QSizePolicy,
     QTableView,
     QToolButton,
@@ -63,7 +64,7 @@ class MainWindow(QMainWindow):
         self._start_copy_job = start_copy_job
         self._scan_for_duplicates = scan_for_duplicates
         self._execute_selective_copy = execute_selective_copy
-        self._cancel_active_operation = cancel_active_operation
+        self._cancel_active_operation_use_case = cancel_active_operation
         self._logger = logger
         self._view_model = MainWindowViewModel()
         self._latest_validation = self._validator.execute("", "")
@@ -88,9 +89,25 @@ class MainWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         central = QWidget(self)
+        central.setObjectName("windowRoot")
         self.setCentralWidget(central)
 
-        root_layout = QVBoxLayout(central)
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+
+        scroll_area = QScrollArea()
+        scroll_area.setObjectName("windowScrollArea")
+        scroll_area.setWidgetResizable(True)
+        scroll_area.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll_area.viewport().setObjectName("windowViewport")
+
+        content = QWidget()
+        content.setObjectName("windowContent")
+        scroll_area.setWidget(content)
+        central_layout.addWidget(scroll_area)
+
+        root_layout = QVBoxLayout(content)
         root_layout.setContentsMargins(28, 24, 28, 24)
         root_layout.setSpacing(18)
 
@@ -119,14 +136,14 @@ class MainWindow(QMainWindow):
         self.operation_mode_combo.addItem(OperationMode.DIRECT_COPY.value, OperationMode.DIRECT_COPY)
         self.operation_mode_combo.addItem(OperationMode.DUPLICATE_AWARE.value, OperationMode.DUPLICATE_AWARE)
 
-        detection_label = QLabel("Duplicate Matching")
-        detection_label.setObjectName("sectionLabel")
+        self.detection_mode_label = QLabel("Duplicate Matching")
+        self.detection_mode_label.setObjectName("sectionLabel")
         self.detection_mode_combo = QComboBox()
         self.detection_mode_combo.addItem("Path-aware (same relative path)", DuplicateDetectionMode.PATH_AWARE)
         self.detection_mode_combo.addItem("Global content search", DuplicateDetectionMode.GLOBAL_CONTENT)
 
-        overwrite_label = QLabel("Overwrite Policy")
-        overwrite_label.setObjectName("sectionLabel")
+        self.overwrite_policy_label = QLabel("Overwrite Policy")
+        self.overwrite_policy_label.setObjectName("sectionLabel")
         self.overwrite_policy_combo = QComboBox()
         self.overwrite_policy_combo.addItem(OverwritePolicy.SKIP.value, OverwritePolicy.SKIP)
         self.overwrite_policy_combo.addItem(OverwritePolicy.OVERWRITE.value, OverwritePolicy.OVERWRITE)
@@ -149,14 +166,16 @@ class MainWindow(QMainWindow):
 
         self.source_feedback_label = QLabel("Select a source folder.")
         self.source_feedback_label.setObjectName("feedbackLabel")
+        self.source_feedback_label.setWordWrap(True)
         self.destination_feedback_label = QLabel("Select a destination folder.")
         self.destination_feedback_label.setObjectName("feedbackLabel")
+        self.destination_feedback_label.setWordWrap(True)
 
         config_layout.addWidget(mode_label, 0, 0)
         config_layout.addWidget(self.operation_mode_combo, 1, 0)
-        config_layout.addWidget(detection_label, 0, 1)
+        config_layout.addWidget(self.detection_mode_label, 0, 1)
         config_layout.addWidget(self.detection_mode_combo, 1, 1)
-        config_layout.addWidget(overwrite_label, 0, 2)
+        config_layout.addWidget(self.overwrite_policy_label, 0, 2)
         config_layout.addWidget(self.overwrite_policy_combo, 1, 2)
 
         config_layout.addWidget(source_label, 2, 0)
@@ -324,6 +343,7 @@ class MainWindow(QMainWindow):
         self.results_table.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
         self.results_table.setSelectionMode(QTableView.SelectionMode.SingleSelection)
         self.results_table.setEditTriggers(QTableView.EditTrigger.SelectedClicked)
+        self.results_table.setMinimumHeight(280)
         self.results_table.verticalHeader().setVisible(False)
         header = self.results_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -352,6 +372,7 @@ class MainWindow(QMainWindow):
         self.log_view.setReadOnly(True)
         self.log_view.document().setMaximumBlockCount(5000)
         self.log_view.setPlaceholderText("Live robocopy, scan, and selective copy output will appear here.")
+        self.log_view.setMinimumHeight(140)
         log_layout.addWidget(log_header)
         log_layout.addWidget(self.log_view)
         root_layout.addWidget(self.log_panel, stretch=1)
@@ -443,7 +464,7 @@ class MainWindow(QMainWindow):
 
         worker = CopyWorker(
             start_copy_job=self._start_copy_job,
-            cancel_copy_job=self._cancel_active_operation,
+            cancel_copy_job=self._cancel_active_operation_use_case,
             source_text=self.source_input.text(),
             destination_text=self.destination_input.text(),
             create_destination=create_destination,
@@ -470,7 +491,7 @@ class MainWindow(QMainWindow):
 
         worker = DuplicateScanWorker(
             scan_for_duplicates=self._scan_for_duplicates,
-            cancel_active_operation=self._cancel_active_operation,
+            cancel_active_operation=self._cancel_active_operation_use_case,
             source_text=self.source_input.text(),
             destination_text=self.destination_input.text(),
             detection_mode=self._selected_detection_mode(),
@@ -492,7 +513,7 @@ class MainWindow(QMainWindow):
 
         worker = SelectiveCopyWorker(
             execute_selective_copy=self._execute_selective_copy,
-            cancel_active_operation=self._cancel_active_operation,
+            cancel_active_operation=self._cancel_active_operation_use_case,
             selection=selection,
         )
         self._start_worker(worker, kind="selective-copy")
@@ -623,6 +644,10 @@ class MainWindow(QMainWindow):
 
         self.direct_actions_widget.setVisible(is_direct_mode)
         self.duplicate_actions_widget.setVisible(not is_direct_mode)
+        self.detection_mode_label.setVisible(not is_direct_mode)
+        self.detection_mode_combo.setVisible(not is_direct_mode)
+        self.overwrite_policy_label.setVisible(not is_direct_mode)
+        self.overwrite_policy_combo.setVisible(not is_direct_mode)
         self.summary_card.setVisible(not is_direct_mode)
         self.results_card.setVisible(not is_direct_mode)
         self.detection_mode_combo.setEnabled(not is_direct_mode and not is_busy)
