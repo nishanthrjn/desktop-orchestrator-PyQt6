@@ -63,7 +63,7 @@ class MainWindow(QMainWindow):
         self._start_copy_job = start_copy_job
         self._scan_for_duplicates = scan_for_duplicates
         self._execute_selective_copy = execute_selective_copy
-        self._cancel_active_operation = cancel_active_operation
+        self._cancel_active_operation_use_case = cancel_active_operation
         self._logger = logger
         self._view_model = MainWindowViewModel()
         self._latest_validation = self._validator.execute("", "")
@@ -443,7 +443,7 @@ class MainWindow(QMainWindow):
 
         worker = CopyWorker(
             start_copy_job=self._start_copy_job,
-            cancel_copy_job=self._cancel_active_operation,
+            cancel_copy_job=self._cancel_active_operation_use_case,
             source_text=self.source_input.text(),
             destination_text=self.destination_input.text(),
             create_destination=create_destination,
@@ -470,7 +470,7 @@ class MainWindow(QMainWindow):
 
         worker = DuplicateScanWorker(
             scan_for_duplicates=self._scan_for_duplicates,
-            cancel_active_operation=self._cancel_active_operation,
+            cancel_active_operation=self._cancel_active_operation_use_case,
             source_text=self.source_input.text(),
             destination_text=self.destination_input.text(),
             detection_mode=self._selected_detection_mode(),
@@ -492,7 +492,7 @@ class MainWindow(QMainWindow):
 
         worker = SelectiveCopyWorker(
             execute_selective_copy=self._execute_selective_copy,
-            cancel_active_operation=self._cancel_active_operation,
+            cancel_active_operation=self._cancel_active_operation_use_case,
             selection=selection,
         )
         self._start_worker(worker, kind="selective-copy")
