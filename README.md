@@ -137,36 +137,53 @@ tests/
   test_validation.py
 ```
 
-## Setup
+## Setup and Run
 
-1. Create and activate a Python 3.10+ virtual environment.
-2. Install the project in editable mode:
+Create a Python 3.10+ virtual environment before installing and running the application.
+
+1. Create the virtual environment:
+
+```powershell
+python -m venv venv
+```
+
+2. Activate it in PowerShell:
+
+```powershell
+.\venv\Scripts\Activate.ps1
+```
+
+3. Upgrade `pip`:
+
+```powershell
+python -m pip install --upgrade pip
+```
+
+4. Install the project in editable mode:
 
 ```powershell
 python -m pip install -e .
 ```
 
-## Run
-
-Simplest local run:
+5. Run the application from the repository root:
 
 ```powershell
 python run.py
 ```
 
-Or, after installation:
+You can also run it after installation with either of these commands:
 
 ```powershell
 python -m app.main
 ```
-
-Or the console script:
 
 ```powershell
 robocopy-orchestrator
 ```
 
 ## Test
+
+Run the test suite from the activated virtual environment:
 
 ```powershell
 python -m unittest discover -s tests -v
