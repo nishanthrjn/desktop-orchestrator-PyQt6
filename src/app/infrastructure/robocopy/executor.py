@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess
 import threading
+import time
 
 from app.domain.enums import JobStatus, MessageLevel
 from app.domain.errors import CopyExecutionError
@@ -19,6 +20,8 @@ from .output_parser import RobocopyOutputParser
 
 class RobocopyExecutor(CopyExecutionEngine):
     """Stateful executor for a single active robocopy process."""
+
+    _UI_EVENT_INTERVAL_SECONDS = 0.25
 
     def __init__(
         self,
@@ -34,6 +37,8 @@ class RobocopyExecutor(CopyExecutionEngine):
         self._lock = threading.Lock()
         self._process: subprocess.Popen[str] | None = None
         self._cancel_requested = False
+        self._last_ui_event_at = 0.0
+        self._last_emitted_percent: int | None = None
 
     def execute(self, job: CopyJob, on_event: EventCallback) -> CopyResult:
         command = self._command_builder.build(job)
@@ -56,6 +61,8 @@ class RobocopyExecutor(CopyExecutionEngine):
 
         self._logger.info("Executing job %s with command: %s", job.job_id, " ".join(command))
         return_code: int | None = None
+        self._last_ui_event_at = 0.0
+        self._last_emitted_percent = None
         try:
             assert process.stdout is not None
             for raw_line in iter(process.stdout.readline, ""):
@@ -126,19 +133,38 @@ class RobocopyExecutor(CopyExecutionEngine):
     def _emit_output(self, job: CopyJob, line: str, on_event: EventCallback) -> None:
         parsed = self._output_parser.parse(line)
         level = self._line_level(line)
+        if not self._should_emit_ui_event(level, parsed):
+            return
         status = JobStatus.CANCELLING if self._cancel_requested else JobStatus.RUNNING
+        percent = parsed.percent if parsed is not None else None
         on_event(
             CopyProgressEvent(
                 status=status,
                 level=level,
                 message=parsed.message if parsed is not None else line,
                 raw_line=line,
-                percent=parsed.percent if parsed is not None else None,
+                percent=percent,
                 current_item=parsed.current_item if parsed is not None else None,
                 log_file=job.request.log_file,
                 job_id=job.job_id,
             )
         )
+        self._last_ui_event_at = time.monotonic()
+        self._last_emitted_percent = percent
+
+    def _should_emit_ui_event(self, level: MessageLevel, parsed: object) -> bool:
+        if level != MessageLevel.INFO:
+            return True
+        summary_key = getattr(parsed, "summary_key", None)
+        if summary_key is not None:
+            return True
+        percent = getattr(parsed, "percent", None)
+        if percent is not None and percent != self._last_emitted_percent:
+            return True
+        now = time.monotonic()
+        if now - self._last_ui_event_at >= self._UI_EVENT_INTERVAL_SECONDS:
+            return True
+        return False
 
     @staticmethod
     def _line_level(line: str) -> MessageLevel:

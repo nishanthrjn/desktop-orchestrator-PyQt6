@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from collections import deque
 import logging
 from pathlib import Path
 from datetime import datetime
 
-from PyQt6.QtCore import QThread, Qt, pyqtSignal
-from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence
+from PyQt6.QtCore import QMetaObject, QThread, Qt, pyqtSignal, QTimer
+from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence, QTextOption
 from PyQt6.QtWidgets import (
     QComboBox,
     QFileDialog,
@@ -48,7 +49,9 @@ from app.presentation.workers.selective_copy_worker import SelectiveCopyWorker
 class MainWindow(QMainWindow):
     """Primary desktop window for direct copy and duplicate-aware review workflows."""
 
-    cancel_requested = pyqtSignal()
+    _UI_FLUSH_INTERVAL_MS = 250
+    _MAX_PENDING_LOG_LINES = 250
+    _MAX_LOG_LINES_PER_FLUSH = 40
 
     def __init__(
         self,
@@ -73,6 +76,15 @@ class MainWindow(QMainWindow):
         self._worker_thread: QThread | None = None
         self._worker: object | None = None
         self._active_operation_kind: str | None = None
+        self._pending_render = False
+        self._pending_log_lines: deque[tuple[str, MessageLevel]] = deque()
+        self._pending_copy_event: CopyProgressEvent | None = None
+        self._pending_scan_event: ScanProgressEvent | None = None
+        self._dropped_log_line_count = 0
+        self._ui_flush_timer = QTimer(self)
+        self._ui_flush_timer.setSingleShot(True)
+        self._ui_flush_timer.setInterval(self._UI_FLUSH_INTERVAL_MS)
+        self._ui_flush_timer.timeout.connect(self._flush_pending_ui_updates)
 
         self._results_model = DuplicateResultsTableModel()
         self._filter_model = DuplicateResultsFilterModel()
@@ -370,6 +382,8 @@ class MainWindow(QMainWindow):
         log_header.setObjectName("sectionLabel")
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
+        self.log_view.setUndoRedoEnabled(False)
+        self.log_view.setWordWrapMode(QTextOption.WrapMode.NoWrap)
         self.log_view.document().setMaximumBlockCount(5000)
         self.log_view.setPlaceholderText("Live robocopy, scan, and selective copy output will appear here.")
         self.log_view.setMinimumHeight(140)
@@ -458,6 +472,7 @@ class MainWindow(QMainWindow):
                 return
 
         self.log_view.clear()
+        self._reset_pending_ui_state()
         self._append_log("Preparing direct copy job.")
         self._view_model.set_status(JobStatus.VALIDATING, "Preparing the direct copy job.", MessageLevel.INFO)
         self._render_state()
@@ -482,6 +497,7 @@ class MainWindow(QMainWindow):
             return
 
         self.log_view.clear()
+        self._reset_pending_ui_state()
         self._results_model.clear()
         self._scan_result = None
         self._append_log("Preparing duplicate-aware scan.")
@@ -534,7 +550,6 @@ class MainWindow(QMainWindow):
         worker.finished.connect(worker.deleteLater)
         self._worker_thread.finished.connect(self._on_worker_thread_finished)
         self._worker_thread.finished.connect(self._worker_thread.deleteLater)
-        self.cancel_requested.connect(worker.request_cancel)
         self._worker_thread.start()
 
     def _cancel_active_operation(self) -> None:
@@ -544,7 +559,7 @@ class MainWindow(QMainWindow):
         self._append_log("Cancellation requested.", level=MessageLevel.WARNING)
         self._view_model.set_status(JobStatus.CANCELLING, "Stopping the active operation safely.", MessageLevel.WARNING)
         self._render_state()
-        self.cancel_requested.emit()
+        QMetaObject.invokeMethod(self._worker, "request_cancel", Qt.ConnectionType.QueuedConnection)
 
     def _toggle_log_panel(self, visible: bool) -> None:
         self.log_panel.setVisible(visible)
@@ -558,14 +573,16 @@ class MainWindow(QMainWindow):
 
     def _on_worker_progress(self, event: object) -> None:
         if isinstance(event, ScanProgressEvent):
-            self._view_model.apply_scan_event(event)
+            self._pending_scan_event = event
             self._append_log(event.message, level=event.level)
         elif isinstance(event, CopyProgressEvent):
-            self._view_model.apply_copy_event(event)
+            self._pending_copy_event = event
             self._append_log(event.raw_line or event.message, level=event.level)
-        self._render_state()
+        self._schedule_ui_flush()
 
     def _on_worker_completed(self, payload: object) -> None:
+        self._pending_copy_event = None
+        self._pending_scan_event = None
         if isinstance(payload, ScanResult):
             self._scan_result = payload
             self._results_model.set_scan_result(payload)
@@ -577,22 +594,26 @@ class MainWindow(QMainWindow):
             self._view_model.apply_copy_result(payload)
             if self._active_operation_kind == "selective-copy" and copied_files > 0:
                 self._invalidate_scan_result(force=True)
-        self._render_state()
+        self._flush_pending_ui_updates()
         self._refresh_validation()
 
     def _on_worker_cancelled(self, message: str) -> None:
         self._logger.info("Worker cancelled: %s", message)
+        self._pending_copy_event = None
+        self._pending_scan_event = None
         self._append_log(message, level=MessageLevel.WARNING)
         self._view_model.apply_cancelled(message)
-        self._render_state()
+        self._flush_pending_ui_updates()
         self._refresh_validation()
 
     def _on_worker_failed(self, message: str) -> None:
         self._logger.error("Worker failed: %s", message)
+        self._pending_copy_event = None
+        self._pending_scan_event = None
         self._append_log(message, level=MessageLevel.ERROR)
         status = JobStatus.SCAN_FAILED if self._active_operation_kind == "scan" else JobStatus.FAILED
         self._view_model.apply_failed(status, message)
-        self._render_state()
+        self._flush_pending_ui_updates()
         self._refresh_validation()
         self._show_message(
             title="Scan Failed" if self._active_operation_kind == "scan" else "Copy Failed",
@@ -601,11 +622,6 @@ class MainWindow(QMainWindow):
         )
 
     def _on_worker_thread_finished(self) -> None:
-        if self._worker is not None:
-            try:
-                self.cancel_requested.disconnect(self._worker.request_cancel)
-            except Exception:
-                pass
         self._worker = None
         self._worker_thread = None
         self._active_operation_kind = None
@@ -729,11 +745,60 @@ class MainWindow(QMainWindow):
         label.setStyleSheet(f"color: {'#8be0b4' if is_valid else '#f1b0b0'};")
 
     def _append_log(self, line: str, level: MessageLevel = MessageLevel.INFO) -> None:
-        timestamp = datetime.now().strftime("%H:%M:%S")
-        prefix = level.value.upper()
-        self.log_view.appendPlainText(f"[{timestamp}] [{prefix}] {line}")
-        scrollbar = self.log_view.verticalScrollBar()
-        scrollbar.setValue(scrollbar.maximum())
+        if len(self._pending_log_lines) >= self._MAX_PENDING_LOG_LINES:
+            self._pending_log_lines.popleft()
+            self._dropped_log_line_count += 1
+        self._pending_log_lines.append((line, level))
+        self._schedule_ui_flush()
+
+    def _schedule_ui_flush(self) -> None:
+        self._pending_render = True
+        if not self._ui_flush_timer.isActive():
+            self._ui_flush_timer.start()
+
+    def _flush_pending_ui_updates(self) -> None:
+        if self._pending_scan_event is not None:
+            self._view_model.apply_scan_event(self._pending_scan_event)
+            self._pending_scan_event = None
+        elif self._pending_copy_event is not None:
+            self._view_model.apply_copy_event(self._pending_copy_event)
+            self._pending_copy_event = None
+
+        lines_to_write: list[str] = []
+        if self._dropped_log_line_count:
+            lines_to_write.append(
+                f"[{datetime.now().strftime('%H:%M:%S')}] [WARNING] "
+                f"Live log skipped {self._dropped_log_line_count} updates while the UI was busy. "
+                "Full robocopy output remains in the job log file."
+            )
+            self._dropped_log_line_count = 0
+
+        if self._pending_log_lines:
+            formatted_lines = []
+            while self._pending_log_lines and len(formatted_lines) < self._MAX_LOG_LINES_PER_FLUSH:
+                line, level = self._pending_log_lines.popleft()
+                timestamp = datetime.now().strftime("%H:%M:%S")
+                prefix = level.value.upper()
+                formatted_lines.append(f"[{timestamp}] [{prefix}] {line}")
+            lines_to_write.extend(formatted_lines)
+
+        if lines_to_write:
+            self.log_view.appendPlainText("\n".join(lines_to_write))
+            scrollbar = self.log_view.verticalScrollBar()
+            scrollbar.setValue(scrollbar.maximum())
+        if self._pending_render:
+            self._pending_render = False
+            self._render_state()
+        if self._pending_log_lines or self._pending_copy_event is not None or self._pending_scan_event is not None:
+            self._schedule_ui_flush()
+
+    def _reset_pending_ui_state(self) -> None:
+        self._pending_log_lines.clear()
+        self._pending_copy_event = None
+        self._pending_scan_event = None
+        self._dropped_log_line_count = 0
+        self._pending_render = False
+        self._ui_flush_timer.stop()
 
     def _show_message(self, title: str, text: str, icon: QMessageBox.Icon) -> None:
         message_box = QMessageBox(self)
