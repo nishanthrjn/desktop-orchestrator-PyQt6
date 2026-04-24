@@ -59,6 +59,19 @@ class CopyProfile:
 
 
 @dataclass(frozen=True, slots=True)
+class DeleteProfile:
+    """Deletion workflow options for the desktop cleanup tab."""
+
+    parallel_enabled: bool = True
+    parallel_workers: int = 4
+    delete_root: bool = True
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.parallel_workers <= 32:
+            raise ValueError("Delete parallel_workers must be between 1 and 32.")
+
+
+@dataclass(frozen=True, slots=True)
 class CopyRequest:
     """Immutable copy request configuration."""
 
@@ -76,6 +89,24 @@ class CopyJob:
     job_id: str
     requested_at: datetime
     request: CopyRequest
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteRequest:
+    """Immutable delete request configuration."""
+
+    target: Path
+    log_file: Path
+    profile: DeleteProfile = field(default_factory=DeleteProfile)
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteJob:
+    """Job entity used by the delete execution pipeline."""
+
+    job_id: str
+    requested_at: datetime
+    request: DeleteRequest
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +133,24 @@ class ValidationResult:
             return self.source.message
         if not self.destination.is_valid:
             return self.destination.message
+        return None
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteValidationResult:
+    """Validation result for the delete target path."""
+
+    target: ValidationFeedback
+    can_start: bool
+    normalized_target: Path | None = None
+    target_exists: bool = False
+    is_directory: bool = False
+    is_file: bool = False
+    target_size: int | None = None
+
+    def first_error_message(self) -> str | None:
+        if not self.target.is_valid:
+            return self.target.message
         return None
 
 
@@ -254,6 +303,33 @@ class CopyProgressEvent:
 
 
 @dataclass(frozen=True, slots=True)
+class DeleteProgressEvent:
+    """Progress event emitted while a delete engine is running."""
+
+    status: JobStatus
+    level: MessageLevel
+    message: str
+    raw_line: str | None = None
+    percent: int | None = None
+    current_item: str | None = None
+    log_file: Path | None = None
+    job_id: str | None = None
+    processed_items: int | None = None
+    total_items: int | None = None
+    bytes_processed: int = 0
+    bytes_total: int | None = None
+    current_folder: str | None = None
+    folder_percent: int | None = None
+    file_percent: int | None = None
+    processed_folders: int | None = None
+    total_folders: int | None = None
+    item_bytes_processed: int = 0
+    item_bytes_total: int | None = None
+    folder_bytes_processed: int = 0
+    folder_bytes_total: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class CopyResult:
     """Final outcome of a copy job."""
 
@@ -267,3 +343,20 @@ class CopyResult:
     skipped_files: int = 0
     failed_files: int = 0
     bytes_copied: int = 0
+
+
+@dataclass(frozen=True, slots=True)
+class DeleteResult:
+    """Final outcome of a delete job."""
+
+    job_id: str
+    status: JobStatus
+    level: MessageLevel
+    summary: str
+    log_file: Path
+    deleted_files: int = 0
+    deleted_folders: int = 0
+    failed_items: int = 0
+    bytes_deleted: int = 0
+    remaining_items: int = 0
+    target_deleted: bool = False

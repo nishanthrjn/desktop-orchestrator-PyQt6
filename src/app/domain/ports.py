@@ -7,9 +7,21 @@ from pathlib import Path
 from typing import Protocol
 
 from .enums import DuplicateDetectionMode
-from .models import CopyJob, CopyPlan, CopyProgressEvent, CopyResult, FolderDetails, ScanProgressEvent, ScanResult
+from .models import (
+    CopyJob,
+    CopyPlan,
+    CopyProgressEvent,
+    CopyResult,
+    DeleteJob,
+    DeleteProgressEvent,
+    DeleteResult,
+    FolderDetails,
+    ScanProgressEvent,
+    ScanResult,
+)
 
 EventCallback = Callable[[CopyProgressEvent], None]
+DeleteEventCallback = Callable[[DeleteProgressEvent], None]
 ScanEventCallback = Callable[[ScanProgressEvent], None]
 CancellationCheck = Callable[[], bool]
 
@@ -22,6 +34,9 @@ class FileSystemGateway(Protocol):
 
     def is_dir(self, path: Path) -> bool:
         """Return True when the path exists and is a directory."""
+
+    def is_file(self, path: Path) -> bool:
+        """Return True when the path exists and is a file."""
 
     def mkdir(self, path: Path) -> None:
         """Create a directory and any missing parents."""
@@ -51,6 +66,19 @@ class FolderInspectionService(Protocol):
 
     def inspect(self, root: Path, is_cancelled: CancellationCheck | None = None) -> FolderDetails:
         """Return aggregate details for an existing folder tree."""
+
+
+class DeleteExecutionEngine(Protocol):
+    """Execution engine contract used by delete job use cases."""
+
+    def execute(self, job: DeleteJob, on_event: DeleteEventCallback) -> DeleteResult:
+        """Run the delete job and emit progress events."""
+
+    def cancel(self) -> bool:
+        """Request cancellation of the active execution."""
+
+    def is_running(self) -> bool:
+        """Return True if the engine is executing a job."""
 
 
 class DuplicateScanService(Protocol):

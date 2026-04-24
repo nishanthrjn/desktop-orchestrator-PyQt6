@@ -28,6 +28,9 @@ class LocalFileSystem:
     def is_dir(self, path: Path) -> bool:
         return os.path.isdir(self.windows_api_path(path))
 
+    def is_file(self, path: Path) -> bool:
+        return os.path.isfile(self.windows_api_path(path))
+
     def mkdir(self, path: Path) -> None:
         os.makedirs(self.windows_api_path(path), exist_ok=True)
 

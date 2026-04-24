@@ -5,7 +5,15 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from app.domain.enums import JobStatus, MessageLevel
-from app.domain.models import CopyProgressEvent, CopyResult, ScanProgressEvent, ScanResult, ValidationResult
+from app.domain.models import (
+    CopyProgressEvent,
+    CopyResult,
+    DeleteProgressEvent,
+    DeleteResult,
+    ScanProgressEvent,
+    ScanResult,
+    ValidationResult,
+)
 
 
 @dataclass(slots=True)
@@ -43,6 +51,8 @@ class MainWindowViewModel:
         JobStatus.VALIDATING,
         JobStatus.SCANNING,
         JobStatus.RUNNING,
+        JobStatus.DELETING,
+        JobStatus.VERIFYING,
         JobStatus.BUILDING_COPY_PLAN,
         JobStatus.COPYING_SELECTED,
         JobStatus.CANCELLING,
@@ -76,6 +86,36 @@ class MainWindowViewModel:
             self.state.progress_message = "Waiting for the active operation to stop cleanly."
 
     def apply_copy_event(self, event: CopyProgressEvent) -> None:
+        self.state.status = event.status
+        self.state.status_level = event.level
+        self.state.status_message = event.message
+        self.state.progress_message = event.message
+        self.state.is_busy = event.status in self._BUSY_STATUSES
+        self.state.last_percent = event.percent
+        self.state.file_percent = event.file_percent
+        self.state.folder_percent = event.folder_percent
+        if event.current_item:
+            self.state.current_item = event.current_item
+        if event.current_folder:
+            self.state.current_folder = event.current_folder
+        if event.log_file is not None:
+            self.state.current_log_path = str(event.log_file)
+        if event.processed_items is not None:
+            self.state.processed_files = event.processed_items
+        if event.total_items is not None:
+            self.state.total_files = event.total_items
+        if event.processed_folders is not None:
+            self.state.processed_folders = event.processed_folders
+        if event.total_folders is not None:
+            self.state.total_folders = event.total_folders
+        self.state.bytes_processed = event.bytes_processed
+        self.state.bytes_total = event.bytes_total
+        self.state.item_bytes_processed = event.item_bytes_processed
+        self.state.item_bytes_total = event.item_bytes_total
+        self.state.folder_bytes_processed = event.folder_bytes_processed
+        self.state.folder_bytes_total = event.folder_bytes_total
+
+    def apply_delete_event(self, event: DeleteProgressEvent) -> None:
         self.state.status = event.status
         self.state.status_level = event.level
         self.state.status_message = event.message
@@ -143,6 +183,21 @@ class MainWindowViewModel:
         self.state.current_folder = "Scan completed."
         self.state.is_busy = False
         self.state.last_percent = 100
+
+    def apply_delete_result(self, result: DeleteResult) -> None:
+        self.state.status = result.status
+        self.state.status_level = result.level
+        self.state.status_message = result.summary
+        self.state.progress_message = result.summary
+        self.state.current_log_path = str(result.log_file)
+        self.state.current_item = f"Removed {result.deleted_files} files and {result.deleted_folders} folders."
+        self.state.current_folder = "Delete verification completed."
+        self.state.is_busy = False
+        self.state.last_percent = 100 if result.status == JobStatus.COMPLETED else self.state.last_percent
+        self.state.bytes_processed = result.bytes_deleted
+        if result.status == JobStatus.COMPLETED:
+            self.state.file_percent = 100 if self.state.total_files else None
+            self.state.folder_percent = 100 if self.state.total_folders else None
 
     def apply_cancelled(self, message: str) -> None:
         self.state.status = JobStatus.CANCELLED

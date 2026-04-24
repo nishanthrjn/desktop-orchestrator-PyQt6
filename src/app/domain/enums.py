@@ -12,6 +12,8 @@ class JobStatus(str, Enum):
     SCAN_COMPLETED = "Scan Completed"
     SCAN_FAILED = "Scan Failed"
     RUNNING = "Running"
+    DELETING = "Deleting"
+    VERIFYING = "Verifying"
     BUILDING_COPY_PLAN = "Building Copy Plan"
     COPYING_SELECTED = "Copying Selected"
     CANCELLING = "Cancelling"

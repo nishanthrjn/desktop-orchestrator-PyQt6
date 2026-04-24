@@ -13,12 +13,15 @@ from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCop
 from app.application.use_cases.inspect_folder import InspectFolderUseCase
 from app.application.use_cases.scan_for_duplicates import ScanForDuplicatesUseCase
 from app.application.use_cases.start_copy_job import StartCopyJobUseCase
+from app.application.use_cases.start_delete_job import StartDeleteJobUseCase
+from app.application.use_cases.validate_delete_target import ValidateDeleteTargetUseCase
 from app.application.use_cases.validate_paths import ValidatePathsUseCase
 from app.infrastructure.duplicates.scanner import DuplicateScanner
 from app.infrastructure.filesystem.adaptive_copy_engine import AdaptiveCopyEngine
 from app.infrastructure.filesystem.folder_inspector import FolderInspector
 from app.infrastructure.filesystem.local_filesystem import LocalFileSystem
 from app.infrastructure.filesystem.parallel_copy_engine import ParallelFolderCopyEngine
+from app.infrastructure.filesystem.parallel_delete_engine import ParallelDeleteEngine
 from app.infrastructure.filesystem.selective_copy_service import BufferedSelectiveCopyService
 from app.infrastructure.hashing.content_hasher import ContentHasher
 from app.infrastructure.logging.log_paths import LogPathStrategy
@@ -46,6 +49,7 @@ def build_application() -> tuple[QApplication, MainWindow]:
 
     filesystem = LocalFileSystem()
     validator = ValidatePathsUseCase(filesystem)
+    delete_validator = ValidateDeleteTargetUseCase(filesystem, protected_paths=(base_path,))
     inspect_folder = InspectFolderUseCase(filesystem=filesystem, inspector=FolderInspector(filesystem))
     active_operations = ActiveOperationRegistry()
     operation_log_writer = OperationLogWriter(filesystem)
@@ -54,11 +58,19 @@ def build_application() -> tuple[QApplication, MainWindow]:
     command_builder = RobocopyCommandBuilder()
     robocopy_executor = RobocopyExecutor(command_builder, parser, filesystem, logger)
     parallel_copy_executor = ParallelFolderCopyEngine(filesystem, operation_log_writer, logger)
+    parallel_delete_engine = ParallelDeleteEngine(filesystem, operation_log_writer, logger)
     direct_copy_engine = AdaptiveCopyEngine(robocopy_engine=robocopy_executor, parallel_engine=parallel_copy_executor)
     start_copy_job = StartCopyJobUseCase(
         validator=validator,
         engine=direct_copy_engine,
         filesystem=filesystem,
+        log_paths=log_paths,
+        logger=logger,
+        active_operations=active_operations,
+    )
+    start_delete_job = StartDeleteJobUseCase(
+        validator=delete_validator,
+        engine=parallel_delete_engine,
         log_paths=log_paths,
         logger=logger,
         active_operations=active_operations,
@@ -90,8 +102,10 @@ def build_application() -> tuple[QApplication, MainWindow]:
 
     window = MainWindow(
         validator=validator,
+        delete_validator=delete_validator,
         inspect_folder=inspect_folder,
         start_copy_job=start_copy_job,
+        start_delete_job=start_delete_job,
         scan_for_duplicates=scan_for_duplicates,
         execute_selective_copy=execute_selective_copy,
         cancel_active_operation=cancel_active_operation,

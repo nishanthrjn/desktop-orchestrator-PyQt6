@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QTabWidget,
     QTableView,
     QToolButton,
     QVBoxLayout,
@@ -38,20 +39,34 @@ from app.application.use_cases.cancel_active_operation import CancelActiveOperat
 from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
 from app.application.use_cases.scan_for_duplicates import ScanForDuplicatesUseCase
 from app.application.use_cases.start_copy_job import StartCopyJobUseCase
+from app.application.use_cases.start_delete_job import StartDeleteJobUseCase
+from app.application.use_cases.validate_delete_target import ValidateDeleteTargetUseCase
 from app.application.use_cases.validate_paths import ValidatePathsUseCase
 from app.domain.enums import DirectCopyEngine, DuplicateDetectionMode, JobStatus, MessageLevel, OperationMode, OverwritePolicy
-from app.domain.models import CopyProfile, CopyProgressEvent, CopyResult, CopySelection, FolderDetails, ScanProgressEvent, ScanResult
+from app.domain.models import (
+    CopyProfile,
+    CopyProgressEvent,
+    CopyResult,
+    CopySelection,
+    DeleteProfile,
+    DeleteProgressEvent,
+    DeleteResult,
+    FolderDetails,
+    ScanProgressEvent,
+    ScanResult,
+)
 from app.presentation.models.duplicate_results_filter_model import DuplicateResultsFilterModel
 from app.presentation.models.duplicate_results_table_model import DuplicateResultsTableModel
 from app.presentation.viewmodels.main_window_view_model import MainWindowViewModel
 from app.presentation.workers.copy_worker import CopyWorker
+from app.presentation.workers.delete_worker import DeleteWorker
 from app.presentation.workers.duplicate_scan_worker import DuplicateScanWorker
 from app.presentation.workers.folder_details_worker import FolderDetailsWorker
 from app.presentation.workers.selective_copy_worker import SelectiveCopyWorker
 
 
 class MainWindow(QMainWindow):
-    """Primary desktop window for direct copy and duplicate-aware review workflows."""
+    """Primary desktop window for copy, review, and delete workflows."""
 
     _UI_FLUSH_INTERVAL_MS = 250
     _MAX_PENDING_LOG_LINES = 250
@@ -60,8 +75,10 @@ class MainWindow(QMainWindow):
     def __init__(
         self,
         validator: ValidatePathsUseCase,
+        delete_validator: ValidateDeleteTargetUseCase,
         inspect_folder: InspectFolderUseCase,
         start_copy_job: StartCopyJobUseCase,
+        start_delete_job: StartDeleteJobUseCase,
         scan_for_duplicates: ScanForDuplicatesUseCase,
         execute_selective_copy: ExecuteSelectiveCopyUseCase,
         cancel_active_operation: CancelActiveOperationUseCase,
@@ -69,14 +86,17 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self._validator = validator
+        self._delete_validator = delete_validator
         self._inspect_folder = inspect_folder
         self._start_copy_job = start_copy_job
+        self._start_delete_job = start_delete_job
         self._scan_for_duplicates = scan_for_duplicates
         self._execute_selective_copy = execute_selective_copy
         self._cancel_active_operation_use_case = cancel_active_operation
         self._logger = logger
         self._view_model = MainWindowViewModel()
         self._latest_validation = self._validator.execute("", "")
+        self._latest_delete_validation = self._delete_validator.execute("")
         self._scan_result: ScanResult | None = None
         self._scan_context: tuple[str, str, DuplicateDetectionMode] | None = None
         self._worker_thread: QThread | None = None
@@ -85,13 +105,19 @@ class MainWindow(QMainWindow):
         self._pending_render = False
         self._pending_log_lines: deque[tuple[str, MessageLevel]] = deque()
         self._pending_copy_event: CopyProgressEvent | None = None
+        self._pending_delete_event: DeleteProgressEvent | None = None
         self._pending_scan_event: ScanProgressEvent | None = None
         self._dropped_log_line_count = 0
         self._source_folder_details: FolderDetails | None = None
         self._destination_folder_details: FolderDetails | None = None
-        self._folder_detail_threads: dict[str, QThread | None] = {"source": None, "destination": None}
-        self._folder_detail_workers: dict[str, FolderDetailsWorker | None] = {"source": None, "destination": None}
-        self._folder_detail_pending: dict[str, bool] = {"source": False, "destination": False}
+        self._delete_folder_details: FolderDetails | None = None
+        self._folder_detail_threads: dict[str, QThread | None] = {"source": None, "destination": None, "delete": None}
+        self._folder_detail_workers: dict[str, FolderDetailsWorker | None] = {
+            "source": None,
+            "destination": None,
+            "delete": None,
+        }
+        self._folder_detail_pending: dict[str, bool] = {"source": False, "destination": False, "delete": False}
         self._source_details_timer = QTimer(self)
         self._source_details_timer.setSingleShot(True)
         self._source_details_timer.setInterval(250)
@@ -100,6 +126,10 @@ class MainWindow(QMainWindow):
         self._destination_details_timer.setSingleShot(True)
         self._destination_details_timer.setInterval(250)
         self._destination_details_timer.timeout.connect(lambda: self._start_folder_details_worker("destination"))
+        self._delete_details_timer = QTimer(self)
+        self._delete_details_timer.setSingleShot(True)
+        self._delete_details_timer.setInterval(250)
+        self._delete_details_timer.timeout.connect(lambda: self._start_folder_details_worker("delete"))
         self._ui_flush_timer = QTimer(self)
         self._ui_flush_timer.setSingleShot(True)
         self._ui_flush_timer.setInterval(self._UI_FLUSH_INTERVAL_MS)
@@ -115,8 +145,9 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._create_shortcuts()
         self._connect_signals()
+        self.workflow_tabs.setCurrentWidget(self.copy_tab)
         self._set_mode(OperationMode.DIRECT_COPY)
-        self._refresh_validation()
+        self._refresh_all_validation()
 
     def _build_ui(self) -> None:
         central = QWidget(self)
@@ -153,6 +184,20 @@ class MainWindow(QMainWindow):
         header_layout.addWidget(title)
         header_layout.addWidget(subtitle)
         root_layout.addLayout(header_layout)
+
+        self.workflow_tabs = QTabWidget()
+        self.workflow_tabs.setObjectName("workflowTabs")
+        self.copy_tab = QWidget()
+        copy_tab_layout = QVBoxLayout(self.copy_tab)
+        copy_tab_layout.setContentsMargins(0, 0, 0, 0)
+        copy_tab_layout.setSpacing(0)
+        self.delete_tab = QWidget()
+        delete_tab_layout = QVBoxLayout(self.delete_tab)
+        delete_tab_layout.setContentsMargins(0, 0, 0, 0)
+        delete_tab_layout.setSpacing(0)
+        self.workflow_tabs.addTab(self.copy_tab, "Copy")
+        self.workflow_tabs.addTab(self.delete_tab, "Delete")
+        root_layout.addWidget(self.workflow_tabs)
 
         config_card = QFrame()
         config_card.setObjectName("card")
@@ -241,7 +286,65 @@ class MainWindow(QMainWindow):
         config_layout.setColumnStretch(0, 2)
         config_layout.setColumnStretch(1, 2)
         config_layout.setColumnStretch(2, 1)
-        root_layout.addWidget(config_card)
+        copy_tab_layout.addWidget(config_card)
+
+        delete_card = QFrame()
+        delete_card.setObjectName("card")
+        delete_layout = QGridLayout(delete_card)
+        delete_layout.setContentsMargins(20, 20, 20, 20)
+        delete_layout.setHorizontalSpacing(12)
+        delete_layout.setVerticalSpacing(10)
+
+        delete_target_label = QLabel("&Delete Target")
+        delete_target_label.setObjectName("sectionLabel")
+        self.delete_target_input = QLineEdit()
+        self.delete_target_input.setPlaceholderText(r"Example: D:\Archive\Old Backup or D:\Archive\old.log")
+        self.delete_browse_folder_button = QPushButton("Browse Folder")
+        self.delete_browse_file_button = QPushButton("Browse File")
+        delete_target_label.setBuddy(self.delete_target_input)
+
+        self.delete_target_feedback_label = QLabel("Select a file or folder to delete.")
+        self.delete_target_feedback_label.setObjectName("feedbackLabel")
+        self.delete_target_feedback_label.setWordWrap(True)
+        self.delete_target_details_label = QLabel(
+            "Delete details will appear after you select an existing file or folder."
+        )
+        self.delete_target_details_label.setObjectName("metaLabel")
+        self.delete_target_details_label.setWordWrap(True)
+
+        self.delete_root_checkbox = QCheckBox("Delete the selected folder itself")
+        self.delete_root_checkbox.setChecked(True)
+        self.parallel_delete_checkbox = QCheckBox("Enable Parallel Delete")
+        self.parallel_delete_checkbox.setChecked(True)
+        self.parallel_delete_workers_label = QLabel("Delete Workers")
+        self.parallel_delete_workers_label.setObjectName("sectionLabel")
+        self.parallel_delete_workers_spin = QSpinBox()
+        self.parallel_delete_workers_spin.setRange(1, 16)
+        self.parallel_delete_workers_spin.setValue(4)
+
+        delete_hint_label = QLabel(
+            "The delete workflow clears read-only attributes, retries transient Windows errors, "
+            "and verifies the final state before reporting completion."
+        )
+        delete_hint_label.setObjectName("metaLabel")
+        delete_hint_label.setWordWrap(True)
+
+        delete_layout.addWidget(delete_target_label, 0, 0)
+        delete_layout.addWidget(self.delete_target_input, 1, 0, 1, 2)
+        delete_layout.addWidget(self.delete_browse_folder_button, 1, 2)
+        delete_layout.addWidget(self.delete_browse_file_button, 1, 3)
+        delete_layout.addWidget(self.delete_target_feedback_label, 2, 0, 1, 4)
+        delete_layout.addWidget(self.delete_target_details_label, 3, 0, 1, 4)
+        delete_layout.addWidget(self.delete_root_checkbox, 4, 0, 1, 2)
+        delete_layout.addWidget(self.parallel_delete_checkbox, 4, 2, 1, 2)
+        delete_layout.addWidget(self.parallel_delete_workers_label, 5, 2)
+        delete_layout.addWidget(self.parallel_delete_workers_spin, 5, 3)
+        delete_layout.addWidget(delete_hint_label, 6, 0, 1, 4)
+        delete_layout.setColumnStretch(0, 2)
+        delete_layout.setColumnStretch(1, 2)
+        delete_layout.setColumnStretch(2, 1)
+        delete_layout.setColumnStretch(3, 1)
+        delete_tab_layout.addWidget(delete_card)
 
         status_card = QFrame()
         status_card.setObjectName("card")
@@ -339,16 +442,16 @@ class MainWindow(QMainWindow):
         progress_details_layout.setContentsMargins(0, 0, 0, 0)
         progress_details_layout.setSpacing(8)
 
-        file_label = QLabel("Current File")
-        file_label.setObjectName("metaLabel")
+        self.file_progress_caption_label = QLabel("Current File")
+        self.file_progress_caption_label.setObjectName("metaLabel")
         self.file_progress_bar = QProgressBar()
         self.file_progress_bar.setTextVisible(False)
         self.file_progress_label = QLabel("No file activity yet.")
         self.file_progress_label.setObjectName("metaLabel")
         self.file_progress_label.setWordWrap(True)
 
-        folder_label = QLabel("Current Folder")
-        folder_label.setObjectName("metaLabel")
+        self.folder_progress_caption_label = QLabel("Current Folder")
+        self.folder_progress_caption_label.setObjectName("metaLabel")
         self.folder_progress_bar = QProgressBar()
         self.folder_progress_bar.setTextVisible(False)
         self.folder_progress_label = QLabel("No folder activity yet.")
@@ -365,10 +468,10 @@ class MainWindow(QMainWindow):
         self.progress_stats_label.setObjectName("metaLabel")
         self.progress_stats_label.setWordWrap(True)
 
-        progress_details_layout.addWidget(file_label)
+        progress_details_layout.addWidget(self.file_progress_caption_label)
         progress_details_layout.addWidget(self.file_progress_bar)
         progress_details_layout.addWidget(self.file_progress_label)
-        progress_details_layout.addWidget(folder_label)
+        progress_details_layout.addWidget(self.folder_progress_caption_label)
         progress_details_layout.addWidget(self.folder_progress_bar)
         progress_details_layout.addWidget(self.folder_progress_label)
         progress_details_layout.addWidget(self.current_folder_label)
@@ -419,6 +522,14 @@ class MainWindow(QMainWindow):
         duplicate_actions_layout.addWidget(filter_label)
         duplicate_actions_layout.addWidget(self.filter_combo)
 
+        self.delete_actions_widget = QWidget()
+        delete_actions_layout = QHBoxLayout(self.delete_actions_widget)
+        delete_actions_layout.setContentsMargins(0, 0, 0, 0)
+        delete_actions_layout.setSpacing(12)
+        self.delete_button = QPushButton("Start Delete")
+        self.delete_button.setProperty("variant", "danger")
+        delete_actions_layout.addWidget(self.delete_button)
+
         self.cancel_button = QPushButton("Cancel")
         self.cancel_button.setProperty("variant", "danger")
         self.log_toggle_button = QToolButton()
@@ -428,6 +539,7 @@ class MainWindow(QMainWindow):
 
         actions_layout.addWidget(self.direct_actions_widget)
         actions_layout.addWidget(self.duplicate_actions_widget)
+        actions_layout.addWidget(self.delete_actions_widget)
         actions_layout.addStretch(1)
         actions_layout.addWidget(self.cancel_button)
         actions_layout.addWidget(self.log_toggle_button)
@@ -502,14 +614,22 @@ class MainWindow(QMainWindow):
     def _connect_signals(self) -> None:
         self.source_input.textChanged.connect(self._on_inputs_changed)
         self.destination_input.textChanged.connect(self._on_inputs_changed)
+        self.delete_target_input.textChanged.connect(self._on_delete_target_changed)
+        self.workflow_tabs.currentChanged.connect(self._on_workflow_tab_changed)
         self.operation_mode_combo.currentIndexChanged.connect(self._on_operation_mode_changed)
         self.detection_mode_combo.currentIndexChanged.connect(self._on_detection_mode_changed)
         self.overwrite_policy_combo.currentIndexChanged.connect(self._render_state)
         self.parallel_copy_checkbox.toggled.connect(self._render_state)
         self.parallel_workers_spin.valueChanged.connect(self._render_state)
+        self.parallel_delete_checkbox.toggled.connect(self._render_state)
+        self.parallel_delete_workers_spin.valueChanged.connect(self._render_state)
+        self.delete_root_checkbox.toggled.connect(self._render_state)
         self.source_browse_button.clicked.connect(self._browse_source)
         self.destination_browse_button.clicked.connect(self._browse_destination)
+        self.delete_browse_folder_button.clicked.connect(self._browse_delete_target_folder)
+        self.delete_browse_file_button.clicked.connect(self._browse_delete_target_file)
         self.start_button.clicked.connect(self._start_direct_copy)
+        self.delete_button.clicked.connect(self._start_delete_operation)
         self.scan_button.clicked.connect(self._start_duplicate_scan)
         self.copy_selected_button.clicked.connect(self._start_selective_copy)
         self.select_non_duplicates_button.clicked.connect(self._select_all_non_duplicates)
@@ -530,11 +650,25 @@ class MainWindow(QMainWindow):
         if directory:
             self.destination_input.setText(directory)
 
+    def _browse_delete_target_folder(self) -> None:
+        directory = QFileDialog.getExistingDirectory(self, "Select Folder To Delete", self.delete_target_input.text() or "")
+        if directory:
+            self.delete_target_input.setText(directory)
+
+    def _browse_delete_target_file(self) -> None:
+        file_path, _ = QFileDialog.getOpenFileName(self, "Select File To Delete", self.delete_target_input.text() or "")
+        if file_path:
+            self.delete_target_input.setText(file_path)
+
     def _on_inputs_changed(self) -> None:
         self._refresh_validation()
         self._invalidate_scan_result_if_stale()
         self._schedule_folder_details_refresh("source")
         self._schedule_folder_details_refresh("destination")
+
+    def _on_delete_target_changed(self) -> None:
+        self._refresh_delete_validation()
+        self._schedule_folder_details_refresh("delete")
 
     def _on_operation_mode_changed(self) -> None:
         mode = self.operation_mode_combo.currentData()
@@ -542,14 +676,28 @@ class MainWindow(QMainWindow):
             self._set_mode(mode)
         self._render_state()
 
+    def _on_workflow_tab_changed(self) -> None:
+        self._render_state()
+
     def _on_detection_mode_changed(self) -> None:
         self._invalidate_scan_result_if_stale(force=True)
+        self._render_state()
+
+    def _refresh_all_validation(self) -> None:
+        self._latest_validation = self._validator.execute(self.source_input.text(), self.destination_input.text())
+        self._view_model.apply_validation(self._latest_validation)
+        self._latest_delete_validation = self._delete_validator.execute(self.delete_target_input.text())
         self._render_state()
 
     def _refresh_validation(self) -> None:
         self._latest_validation = self._validator.execute(self.source_input.text(), self.destination_input.text())
         self._view_model.apply_validation(self._latest_validation)
         self._render_state()
+
+    def _refresh_delete_validation(self, *, render: bool = True) -> None:
+        self._latest_delete_validation = self._delete_validator.execute(self.delete_target_input.text())
+        if render:
+            self._render_state()
 
     def _start_direct_copy(self) -> None:
         self._refresh_validation()
@@ -588,6 +736,54 @@ class MainWindow(QMainWindow):
             profile=self._current_copy_profile(),
         )
         self._start_worker(worker, kind="direct-copy")
+
+    def _start_delete_operation(self) -> None:
+        self._refresh_delete_validation()
+        if not self._latest_delete_validation.can_start or self._latest_delete_validation.normalized_target is None:
+            self._show_message(
+                title="Invalid Delete Request",
+                text=self._latest_delete_validation.first_error_message() or "Select a valid file or folder to delete.",
+                icon=QMessageBox.Icon.Warning,
+            )
+            return
+
+        target_path = self._latest_delete_validation.normalized_target
+        delete_profile = self._current_delete_profile()
+        if self._latest_delete_validation.is_directory and not delete_profile.delete_root:
+            confirmation_text = (
+                "This will permanently delete every file and subfolder inside:\n\n"
+                f"{target_path}\n\n"
+                "The selected folder itself will be kept."
+            )
+        else:
+            confirmation_text = (
+                "This will permanently delete the selected path:\n\n"
+                f"{target_path}\n\n"
+                "This action cannot be undone."
+            )
+        decision = QMessageBox.question(
+            self,
+            "Confirm Delete",
+            confirmation_text,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if decision != QMessageBox.StandardButton.Yes:
+            return
+
+        self.log_view.clear()
+        self._reset_pending_ui_state()
+        self._append_log("Preparing delete job.", level=MessageLevel.WARNING)
+        self._view_model.set_status(JobStatus.VALIDATING, "Preparing the delete job.", MessageLevel.WARNING)
+        self._render_state()
+
+        worker = DeleteWorker(
+            start_delete_job=self._start_delete_job,
+            cancel_active_operation=self._cancel_active_operation_use_case,
+            target_text=self.delete_target_input.text(),
+            profile=delete_profile,
+        )
+        self._start_worker(worker, kind="delete")
 
     def _start_duplicate_scan(self) -> None:
         self._refresh_validation()
@@ -677,7 +873,12 @@ class MainWindow(QMainWindow):
 
     def _schedule_folder_details_refresh(self, role: str) -> None:
         self._folder_detail_pending[role] = True
-        timer = self._source_details_timer if role == "source" else self._destination_details_timer
+        if role == "source":
+            timer = self._source_details_timer
+        elif role == "destination":
+            timer = self._destination_details_timer
+        else:
+            timer = self._delete_details_timer
         timer.start()
 
     def _start_folder_details_worker(self, role: str) -> None:
@@ -689,8 +890,10 @@ class MainWindow(QMainWindow):
         if existing_path is None:
             if role == "source":
                 self._source_folder_details = None
-            else:
+            elif role == "destination":
                 self._destination_folder_details = None
+            else:
+                self._delete_folder_details = None
             self._render_state()
             return
 
@@ -714,15 +917,19 @@ class MainWindow(QMainWindow):
             return
         if role == "source":
             self._source_folder_details = details
-        else:
+        elif role == "destination":
             self._destination_folder_details = details
+        else:
+            self._delete_folder_details = details
         self._render_state()
 
     def _on_folder_details_failed(self, role: str, _message: str) -> None:
         if role == "source":
             self._source_folder_details = None
-        else:
+        elif role == "destination":
             self._destination_folder_details = None
+        else:
+            self._delete_folder_details = None
         self._render_state()
 
     def _on_folder_details_thread_finished(self, role: str) -> None:
@@ -735,6 +942,14 @@ class MainWindow(QMainWindow):
         if role == "source":
             if self._latest_validation.source.is_valid and self._latest_validation.normalized_source is not None:
                 return self._latest_validation.normalized_source
+            return None
+        if role == "delete":
+            if (
+                self._latest_delete_validation.can_start
+                and self._latest_delete_validation.is_directory
+                and self._latest_delete_validation.normalized_target is not None
+            ):
+                return self._latest_delete_validation.normalized_target
             return None
         if (
             self._latest_validation.destination.is_valid
@@ -757,10 +972,14 @@ class MainWindow(QMainWindow):
         elif isinstance(event, CopyProgressEvent):
             self._pending_copy_event = event
             self._append_log(event.raw_line or event.message, level=event.level)
+        elif isinstance(event, DeleteProgressEvent):
+            self._pending_delete_event = event
+            self._append_log(event.raw_line or event.message, level=event.level)
         self._schedule_ui_flush()
 
     def _on_worker_completed(self, payload: object) -> None:
         self._pending_copy_event = None
+        self._pending_delete_event = None
         self._pending_scan_event = None
         if isinstance(payload, ScanResult):
             self._scan_result = payload
@@ -773,29 +992,39 @@ class MainWindow(QMainWindow):
             self._view_model.apply_copy_result(payload)
             if self._active_operation_kind == "selective-copy" and copied_files > 0:
                 self._invalidate_scan_result(force=True)
+        elif isinstance(payload, DeleteResult):
+            self._view_model.apply_delete_result(payload)
         self._flush_pending_ui_updates()
-        self._refresh_validation()
+        self._refresh_all_validation()
 
     def _on_worker_cancelled(self, message: str) -> None:
         self._logger.info("Worker cancelled: %s", message)
         self._pending_copy_event = None
+        self._pending_delete_event = None
         self._pending_scan_event = None
         self._append_log(message, level=MessageLevel.WARNING)
         self._view_model.apply_cancelled(message)
         self._flush_pending_ui_updates()
-        self._refresh_validation()
+        self._refresh_all_validation()
 
     def _on_worker_failed(self, message: str) -> None:
         self._logger.error("Worker failed: %s", message)
         self._pending_copy_event = None
+        self._pending_delete_event = None
         self._pending_scan_event = None
         self._append_log(message, level=MessageLevel.ERROR)
         status = JobStatus.SCAN_FAILED if self._active_operation_kind == "scan" else JobStatus.FAILED
         self._view_model.apply_failed(status, message)
         self._flush_pending_ui_updates()
-        self._refresh_validation()
+        self._refresh_all_validation()
         self._show_message(
-            title="Scan Failed" if self._active_operation_kind == "scan" else "Copy Failed",
+            title=(
+                "Scan Failed"
+                if self._active_operation_kind == "scan"
+                else "Delete Failed"
+                if self._active_operation_kind == "delete"
+                else "Copy Failed"
+            ),
             text=message,
             icon=QMessageBox.Icon.Critical,
         )
@@ -813,17 +1042,39 @@ class MainWindow(QMainWindow):
             state.destination_feedback,
             self._latest_validation.destination.is_valid,
         )
+        self._apply_feedback_style(
+            self.delete_target_feedback_label,
+            self._latest_delete_validation.target.message,
+            self._latest_delete_validation.target.is_valid,
+        )
         self.source_details_label.setText(self._format_folder_details("source"))
         self.destination_details_label.setText(self._format_folder_details("destination"))
+        self.delete_target_details_label.setText(self._format_folder_details("delete"))
 
         self.status_badge.setText(state.status.value)
         self._set_badge_tone(state.status_level)
-        self.status_message_label.setText(state.status_message)
+        status_message = state.status_message
+        if state.status == JobStatus.IDLE and not state.is_busy:
+            if self._is_delete_tab():
+                status_message = (
+                    "Ready to delete the selected path."
+                    if self._latest_delete_validation.can_start
+                    else "Select a file or folder to delete."
+                )
+            else:
+                status_message = (
+                    "Ready for the selected file operation."
+                    if self._latest_validation.can_start
+                    else "Select a valid source and destination folder."
+                )
+        self.status_message_label.setText(status_message)
         self.current_log_label.setText(state.current_log_path)
         self.progress_label.setText(state.progress_message)
         self.progress_summary_label.setText(self._format_progress_summary())
+        self.file_progress_caption_label.setText("Current Path" if self._is_delete_context() else "Current File")
+        self.folder_progress_caption_label.setText("Current Folder")
         self.current_folder_label.setText(f"Folder: {state.current_folder}")
-        self.current_item_label.setText(f"File: {state.current_item}")
+        self.current_item_label.setText(f"{'Path' if self._is_delete_context() else 'File'}: {state.current_item}")
         self.file_progress_label.setText(self._format_file_progress())
         self.folder_progress_label.setText(self._format_folder_progress())
         self.progress_stats_label.setText(self._format_progress_stats())
@@ -842,37 +1093,58 @@ class MainWindow(QMainWindow):
         self._set_progress_bar_value(self.folder_progress_bar, state.folder_percent)
 
         is_busy = state.is_busy
-        is_direct_mode = self._selected_operation_mode() == OperationMode.DIRECT_COPY
-        has_scan_results = self._scan_result is not None and self._results_model.has_results()
-        can_validate = self._latest_validation.can_start and not is_busy
+        is_delete_tab = self._is_delete_tab()
+        is_copy_tab = not is_delete_tab
+        is_direct_mode = is_copy_tab and self._selected_operation_mode() == OperationMode.DIRECT_COPY
+        has_scan_results = is_copy_tab and self._scan_result is not None and self._results_model.has_results()
+        can_copy_validate = self._latest_validation.can_start and not is_busy
+        can_delete_validate = self._latest_delete_validation.can_start and not is_busy
 
-        self.direct_actions_widget.setVisible(is_direct_mode)
-        self.duplicate_actions_widget.setVisible(not is_direct_mode)
-        self.detection_mode_label.setVisible(not is_direct_mode)
-        self.detection_mode_combo.setVisible(not is_direct_mode)
-        self.overwrite_policy_label.setVisible(not is_direct_mode)
-        self.overwrite_policy_combo.setVisible(not is_direct_mode)
-        self.summary_card.setVisible(not is_direct_mode)
-        self.results_card.setVisible(not is_direct_mode)
-        self.detection_mode_combo.setEnabled(not is_direct_mode and not is_busy)
-        self.overwrite_policy_combo.setEnabled(not is_direct_mode and not is_busy)
-        self.parallel_copy_checkbox.setVisible(is_direct_mode)
-        self.parallel_workers_label.setVisible(is_direct_mode)
-        self.parallel_workers_spin.setVisible(is_direct_mode)
-        self.parallel_copy_checkbox.setEnabled(is_direct_mode and not is_busy)
-        self.parallel_workers_spin.setEnabled(is_direct_mode and not is_busy and self.parallel_copy_checkbox.isChecked())
+        self.direct_actions_widget.setVisible(is_copy_tab and is_direct_mode)
+        self.duplicate_actions_widget.setVisible(is_copy_tab and not is_direct_mode)
+        self.delete_actions_widget.setVisible(is_delete_tab)
+        self.summary_card.setVisible(is_copy_tab and not is_direct_mode)
+        self.results_card.setVisible(is_copy_tab and not is_direct_mode)
+        self.detection_mode_label.setVisible(is_copy_tab and not is_direct_mode)
+        self.detection_mode_combo.setVisible(is_copy_tab and not is_direct_mode)
+        self.overwrite_policy_label.setVisible(is_copy_tab and not is_direct_mode)
+        self.overwrite_policy_combo.setVisible(is_copy_tab and not is_direct_mode)
+        self.detection_mode_combo.setEnabled(is_copy_tab and (not is_direct_mode) and not is_busy)
+        self.overwrite_policy_combo.setEnabled(is_copy_tab and (not is_direct_mode) and not is_busy)
+        self.parallel_copy_checkbox.setVisible(is_copy_tab and is_direct_mode)
+        self.parallel_workers_label.setVisible(is_copy_tab and is_direct_mode)
+        self.parallel_workers_spin.setVisible(is_copy_tab and is_direct_mode)
+        self.parallel_copy_checkbox.setEnabled(is_copy_tab and is_direct_mode and not is_busy)
+        self.parallel_workers_spin.setEnabled(
+            is_copy_tab and is_direct_mode and not is_busy and self.parallel_copy_checkbox.isChecked()
+        )
+        self.parallel_delete_checkbox.setEnabled(is_delete_tab and not is_busy)
+        self.parallel_delete_workers_label.setVisible(is_delete_tab)
+        self.parallel_delete_workers_spin.setVisible(is_delete_tab)
+        self.parallel_delete_workers_spin.setEnabled(
+            is_delete_tab and not is_busy and self.parallel_delete_checkbox.isChecked()
+        )
+        self.delete_root_checkbox.setEnabled(
+            is_delete_tab and not is_busy and self._latest_delete_validation.is_directory
+        )
 
         self.source_input.setEnabled(not is_busy)
         self.destination_input.setEnabled(not is_busy)
         self.source_browse_button.setEnabled(not is_busy)
         self.destination_browse_button.setEnabled(not is_busy)
+        self.delete_target_input.setEnabled(not is_busy)
+        self.delete_browse_folder_button.setEnabled(not is_busy)
+        self.delete_browse_file_button.setEnabled(not is_busy)
 
-        self.start_button.setEnabled(is_direct_mode and can_validate)
-        self.scan_button.setEnabled((not is_direct_mode) and can_validate)
-        self.copy_selected_button.setEnabled((not is_direct_mode) and (not is_busy) and has_scan_results and self._results_model.selected_count() > 0)
-        self.select_non_duplicates_button.setEnabled((not is_direct_mode) and has_scan_results and not is_busy)
-        self.deselect_all_button.setEnabled((not is_direct_mode) and has_scan_results and not is_busy)
-        self.filter_combo.setEnabled((not is_direct_mode) and has_scan_results and not is_busy)
+        self.start_button.setEnabled(is_copy_tab and is_direct_mode and can_copy_validate)
+        self.delete_button.setEnabled(is_delete_tab and can_delete_validate)
+        self.scan_button.setEnabled(is_copy_tab and (not is_direct_mode) and can_copy_validate)
+        self.copy_selected_button.setEnabled(
+            is_copy_tab and (not is_direct_mode) and (not is_busy) and has_scan_results and self._results_model.selected_count() > 0
+        )
+        self.select_non_duplicates_button.setEnabled(is_copy_tab and (not is_direct_mode) and has_scan_results and not is_busy)
+        self.deselect_all_button.setEnabled(is_copy_tab and (not is_direct_mode) and has_scan_results and not is_busy)
+        self.filter_combo.setEnabled(is_copy_tab and (not is_direct_mode) and has_scan_results and not is_busy)
         self.cancel_button.setEnabled(is_busy and self._worker is not None)
 
     def _set_mode(self, mode: OperationMode) -> None:
@@ -927,6 +1199,13 @@ class MainWindow(QMainWindow):
             parallel_copy_workers=self.parallel_workers_spin.value(),
         )
 
+    def _current_delete_profile(self) -> DeleteProfile:
+        return DeleteProfile(
+            parallel_enabled=self.parallel_delete_checkbox.isChecked(),
+            parallel_workers=self.parallel_delete_workers_spin.value(),
+            delete_root=self.delete_root_checkbox.isChecked(),
+        )
+
     def _selected_operation_mode(self) -> OperationMode:
         return self.operation_mode_combo.currentData() or OperationMode.DIRECT_COPY
 
@@ -936,8 +1215,24 @@ class MainWindow(QMainWindow):
     def _selected_overwrite_policy(self) -> OverwritePolicy:
         return self.overwrite_policy_combo.currentData() or OverwritePolicy.SKIP
 
+    def _is_delete_tab(self) -> bool:
+        return self.workflow_tabs.currentWidget() is self.delete_tab
+
+    def _is_delete_context(self) -> bool:
+        return self._is_delete_tab() or self._active_operation_kind == "delete"
+
     def _format_folder_details(self, role: str) -> str:
-        details = self._source_folder_details if role == "source" else self._destination_folder_details
+        if role == "delete":
+            if self._latest_delete_validation.is_file:
+                size_text = (
+                    self._format_bytes(self._latest_delete_validation.target_size)
+                    if self._latest_delete_validation.target_size is not None
+                    else "Unknown size"
+                )
+                return f"Selected file | {size_text}"
+            details = self._delete_folder_details
+        else:
+            details = self._source_folder_details if role == "source" else self._destination_folder_details
         if details is not None:
             unreadable = (
                 f" | {details.unreadable_entries} unreadable entries"
@@ -952,6 +1247,10 @@ class MainWindow(QMainWindow):
             if self._folder_detail_threads["source"] is not None:
                 return "Loading source folder details..."
             return "Folder details will appear after you select an existing source folder."
+        if role == "delete":
+            if self._folder_detail_threads["delete"] is not None:
+                return "Loading delete target details..."
+            return "Delete details will appear after you select an existing file or folder."
         if self._latest_validation.destination.is_valid and not self._latest_validation.destination_exists:
             return "Destination folder does not exist yet. Details will appear after it is created."
         if self._folder_detail_threads["destination"] is not None:
@@ -961,8 +1260,9 @@ class MainWindow(QMainWindow):
     def _format_progress_summary(self) -> str:
         state = self._view_model.state
         percent = f"{state.last_percent}%" if state.last_percent is not None else "Working..."
-        file_counts = self._format_count_pair(state.processed_files, state.total_files, "files")
-        folder_counts = self._format_count_pair(state.processed_folders, state.total_folders, "folder groups")
+        item_label, folder_label = self._progress_terms()
+        file_counts = self._format_count_pair(state.processed_files, state.total_files, item_label)
+        folder_counts = self._format_count_pair(state.processed_folders, state.total_folders, folder_label)
         bytes_text = (
             f"{self._format_bytes(state.bytes_processed)} / {self._format_bytes(state.bytes_total)}"
             if state.bytes_total is not None
@@ -978,7 +1278,7 @@ class MainWindow(QMainWindow):
                 f"{percent} | {self._format_bytes(state.item_bytes_processed)} / "
                 f"{self._format_bytes(state.item_bytes_total)}"
             )
-        return "No file activity yet."
+        return "No delete activity yet." if self._is_delete_context() else "No file activity yet."
 
     def _format_folder_progress(self) -> str:
         state = self._view_model.state
@@ -992,10 +1292,16 @@ class MainWindow(QMainWindow):
 
     def _format_progress_stats(self) -> str:
         state = self._view_model.state
+        item_label, folder_label = self._progress_terms()
         return (
-            f"Files processed: {self._format_count_pair(state.processed_files, state.total_files, '')} | "
-            f"Folder groups: {self._format_count_pair(state.processed_folders, state.total_folders, '')}"
+            f"{item_label.capitalize()} processed: {self._format_count_pair(state.processed_files, state.total_files, '')} | "
+            f"{folder_label.capitalize()}: {self._format_count_pair(state.processed_folders, state.total_folders, '')}"
         )
+
+    def _progress_terms(self) -> tuple[str, str]:
+        if self._is_delete_context():
+            return ("items", "folders")
+        return ("files", "folder groups")
 
     @staticmethod
     def _format_count_pair(processed: int, total: int | None, label: str) -> str:
@@ -1056,6 +1362,9 @@ class MainWindow(QMainWindow):
         elif self._pending_copy_event is not None:
             self._view_model.apply_copy_event(self._pending_copy_event)
             self._pending_copy_event = None
+        elif self._pending_delete_event is not None:
+            self._view_model.apply_delete_event(self._pending_delete_event)
+            self._pending_delete_event = None
 
         lines_to_write: list[str] = []
         if self._dropped_log_line_count:
@@ -1082,12 +1391,18 @@ class MainWindow(QMainWindow):
         if self._pending_render:
             self._pending_render = False
             self._render_state()
-        if self._pending_log_lines or self._pending_copy_event is not None or self._pending_scan_event is not None:
+        if (
+            self._pending_log_lines
+            or self._pending_copy_event is not None
+            or self._pending_delete_event is not None
+            or self._pending_scan_event is not None
+        ):
             self._schedule_ui_flush()
 
     def _reset_pending_ui_state(self) -> None:
         self._pending_log_lines.clear()
         self._pending_copy_event = None
+        self._pending_delete_event = None
         self._pending_scan_event = None
         self._dropped_log_line_count = 0
         self._pending_render = False
