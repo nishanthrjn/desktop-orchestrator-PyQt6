@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import os
 import shutil
 import stat as stat_module
@@ -44,6 +45,17 @@ class LocalFileSystem:
             if self.exists(current):
                 return current
         return None
+
+    def allocation_unit_size(self, path: Path) -> int | None:
+        """Return the allocation unit size for the volume that contains path."""
+        if os.name == "nt":
+            return self._windows_allocation_unit_size(path)
+        try:
+            statvfs = os.statvfs(self.windows_api_path(path))
+        except OSError:
+            return None
+        block_size = getattr(statvfs, "f_frsize", 0) or getattr(statvfs, "f_bsize", 0)
+        return int(block_size) if block_size > 0 else None
 
     def stat(self, path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
         return os.stat(self.windows_api_path(path), follow_symlinks=follow_symlinks)
@@ -99,13 +111,46 @@ class LocalFileSystem:
         value = os.path.normpath(str(path))
         if os.name != "nt" or not value:
             return value
-        if value.startswith("\\?\\"):
+        if value.startswith("\\\\?\\"):
             return value
         if value.startswith("\\\\"):
-            return "\\?\\UNC\\" + value.lstrip("\\")
+            return "\\\\?\\UNC\\" + value.lstrip("\\")
         if len(value) >= 248:
-            return "\\?\\" + value
+            return "\\\\?\\" + value
         return value
+
+    def _windows_allocation_unit_size(self, path: Path) -> int | None:
+        root = self._windows_volume_root(path)
+        if root is None:
+            return None
+        sectors_per_cluster = ctypes.c_ulong()
+        bytes_per_sector = ctypes.c_ulong()
+        free_clusters = ctypes.c_ulong()
+        total_clusters = ctypes.c_ulong()
+        ok = ctypes.windll.kernel32.GetDiskFreeSpaceW(
+            ctypes.c_wchar_p(root),
+            ctypes.byref(sectors_per_cluster),
+            ctypes.byref(bytes_per_sector),
+            ctypes.byref(free_clusters),
+            ctypes.byref(total_clusters),
+        )
+        if not ok:
+            return None
+        allocation_unit = int(sectors_per_cluster.value * bytes_per_sector.value)
+        return allocation_unit if allocation_unit > 0 else None
+
+    def _windows_volume_root(self, path: Path) -> str | None:
+        resolved = str(self.resolve(path))
+        if resolved.startswith("\\\\?\\UNC\\"):
+            unc_value = "\\\\" + resolved[8:]
+            drive, _ = os.path.splitdrive(unc_value)
+        elif resolved.startswith("\\\\?\\"):
+            drive, _ = os.path.splitdrive(resolved[4:])
+        else:
+            drive, _ = os.path.splitdrive(resolved)
+        if not drive:
+            return None
+        return drive.rstrip("\\") + "\\"
 
     @staticmethod
     def _is_reparse_point(entry: os.DirEntry[str]) -> bool:

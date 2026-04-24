@@ -34,6 +34,9 @@ class FolderInspectorTests(unittest.TestCase):
             self.assertEqual(details.folder_count, 3)
             self.assertEqual(details.total_size, 4 + 13 + 12)
             self.assertEqual(details.unreadable_entries, 0)
+            self.assertIsNotNone(details.allocation_unit_size)
+            self.assertIsNotNone(details.estimated_size_on_disk)
+            self.assertGreaterEqual(details.estimated_size_on_disk or 0, details.total_size)
 
 
 if __name__ == "__main__":

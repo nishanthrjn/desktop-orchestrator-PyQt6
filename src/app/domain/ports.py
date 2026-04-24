@@ -47,6 +47,9 @@ class FileSystemGateway(Protocol):
     def nearest_existing_ancestor(self, path: Path) -> Path | None:
         """Return the closest existing parent path, if any."""
 
+    def allocation_unit_size(self, path: Path) -> int | None:
+        """Return the filesystem allocation unit size for the path volume, if available."""
+
 
 class CopyExecutionEngine(Protocol):
     """Execution engine contract used by direct copy job use cases."""

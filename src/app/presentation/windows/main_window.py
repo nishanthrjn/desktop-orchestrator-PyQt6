@@ -71,6 +71,7 @@ class MainWindow(QMainWindow):
     _UI_FLUSH_INTERVAL_MS = 250
     _MAX_PENDING_LOG_LINES = 250
     _MAX_LOG_LINES_PER_FLUSH = 40
+    _LARGE_ALLOCATION_UNIT_BYTES = 64 * 1024
 
     def __init__(
         self,
@@ -721,6 +722,17 @@ class MainWindow(QMainWindow):
             if decision != QMessageBox.StandardButton.Yes:
                 return
 
+        if self._destination_has_large_allocation_unit():
+            decision = QMessageBox.question(
+                self,
+                "Large Destination Allocation Unit",
+                self._large_allocation_unit_warning_text(),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            )
+            if decision != QMessageBox.StandardButton.Yes:
+                return
+
         self.log_view.clear()
         self._reset_pending_ui_state()
         self._append_log("Preparing direct copy job.")
@@ -1239,9 +1251,20 @@ class MainWindow(QMainWindow):
                 if details.unreadable_entries
                 else ""
             )
+            size_on_disk = (
+                f" | on disk {self._format_bytes(details.estimated_size_on_disk)}"
+                if details.estimated_size_on_disk is not None
+                else ""
+            )
+            allocation_unit = (
+                f" | allocation unit {self._format_bytes(details.allocation_unit_size)}"
+                if details.allocation_unit_size is not None
+                and details.allocation_unit_size >= self._LARGE_ALLOCATION_UNIT_BYTES
+                else ""
+            )
             return (
                 f"{details.file_count} files | {details.folder_count} folders | "
-                f"{self._format_bytes(details.total_size)}{unreadable}"
+                f"{self._format_bytes(details.total_size)}{size_on_disk}{allocation_unit}{unreadable}"
             )
         if role == "source":
             if self._folder_detail_threads["source"] is not None:
@@ -1322,6 +1345,43 @@ class MainWindow(QMainWindow):
             if size < 1024.0:
                 return f"{size:.1f} {unit}"
         return f"{size:.1f} PB"
+
+    def _destination_has_large_allocation_unit(self) -> bool:
+        allocation_unit_size = self._destination_allocation_unit_size()
+        return (
+            allocation_unit_size is not None
+            and allocation_unit_size >= self._LARGE_ALLOCATION_UNIT_BYTES
+            and self._source_has_many_files()
+        )
+
+    def _destination_allocation_unit_size(self) -> int | None:
+        destination = self._latest_validation.normalized_destination or Path(self.destination_input.text())
+        try:
+            return self._inspect_folder.allocation_unit_size(str(destination))
+        except Exception as exc:
+            self._logger.debug("Could not read destination allocation unit for %s: %s", destination, exc)
+            return None
+
+    def _source_has_many_files(self) -> bool:
+        return self._source_folder_details is None or self._source_folder_details.file_count >= 100
+
+    def _large_allocation_unit_warning_text(self) -> str:
+        allocation_unit_size = self._destination_allocation_unit_size()
+        allocation_text = self._format_bytes(allocation_unit_size)
+        detail_text = (
+            "The destination volume uses large allocation units, so each small file can consume at least "
+            f"{allocation_text} on disk."
+        )
+        if self._source_folder_details is not None and allocation_unit_size is not None:
+            small_file_upper_bound = self._source_folder_details.file_count * allocation_unit_size
+            detail_text += (
+                f"\n\nThis source has {self._source_folder_details.file_count:,} files. "
+                f"For many small files, Windows folder Properties can report close to "
+                f"{self._format_bytes(small_file_upper_bound)} as Size on disk even when file content is only "
+                f"{self._format_bytes(self._source_folder_details.total_size)}."
+            )
+        detail_text += "\n\nContinue with the copy anyway?"
+        return detail_text
 
     @staticmethod
     def _set_progress_bar_value(progress_bar: QProgressBar, percent: int | None) -> None:

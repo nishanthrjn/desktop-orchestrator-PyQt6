@@ -73,7 +73,7 @@ class ParallelDeleteEngineTests(unittest.TestCase):
                 self._target = target
                 self._emptied = False
 
-            def _remove_file(self, path: Path) -> None:
+            def _remove_file(self, path: Path) -> bool:
                 if not self._emptied:
                     self._emptied = True
                     for child in list(self._target.iterdir()):
@@ -82,7 +82,7 @@ class ParallelDeleteEngineTests(unittest.TestCase):
                         else:
                             child.unlink(missing_ok=True)
                     time.sleep(0.05)
-                super()._remove_file(path)
+                return super()._remove_file(path)
 
         filesystem = LocalFileSystem()
         temp_root = Path(__file__).resolve().parents[1] / ".tmp-tests-delete"
@@ -120,6 +120,42 @@ class ParallelDeleteEngineTests(unittest.TestCase):
         self.assertEqual(result.remaining_items, 0)
         self.assertIn("already empty or removed externally", result.summary)
         self.assertTrue(any("already empty" in event.message for event in events))
+        self.assertFalse(any("file-49.txt" in event.message for event in events))
+
+    def test_does_not_log_success_for_every_deleted_file(self) -> None:
+        filesystem = LocalFileSystem()
+        temp_root = Path(__file__).resolve().parents[1] / ".tmp-tests-delete"
+        temp_root.mkdir(exist_ok=True)
+
+        root = temp_root / uuid4().hex
+        root.mkdir()
+        self.addCleanup(lambda: rmtree(root, ignore_errors=True))
+        target = root / "target"
+        target.mkdir()
+        for index in range(10):
+            (target / f"file-{index}.txt").write_text(f"payload {index}", encoding="utf-8")
+
+        engine = ParallelDeleteEngine(
+            filesystem=filesystem,
+            log_writer=OperationLogWriter(filesystem),
+            logger=logging.getLogger("test.parallel-delete"),
+        )
+        job = DeleteJob(
+            job_id="delete-log-volume",
+            requested_at=datetime.now().astimezone(),
+            request=DeleteRequest(
+                target=target,
+                log_file=root / "delete.log",
+                profile=DeleteProfile(parallel_enabled=True, parallel_workers=2, delete_root=True),
+            ),
+        )
+
+        result = engine.execute(job, lambda event: None)
+
+        self.assertEqual(result.status, JobStatus.COMPLETED)
+        log_text = job.request.log_file.read_text(encoding="utf-8")
+        self.assertNotIn("Deleted file file-", log_text)
+        self.assertIn("Verification complete.", log_text)
 
 
 if __name__ == "__main__":

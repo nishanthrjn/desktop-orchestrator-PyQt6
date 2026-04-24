@@ -23,6 +23,8 @@ class FolderInspector(FolderInspectionService):
         file_count = 0
         folder_count = 0
         total_size = 0
+        allocation_unit_size = self._filesystem.allocation_unit_size(resolved_root)
+        estimated_size_on_disk = 0 if allocation_unit_size else None
         unreadable_entries = 0
         stack = [resolved_root]
 
@@ -43,8 +45,11 @@ class FolderInspector(FolderInspectionService):
                                 stack.append(path)
                                 continue
                             if entry.is_file(follow_symlinks=False):
+                                file_size = entry.stat(follow_symlinks=False).st_size
                                 file_count += 1
-                                total_size += entry.stat(follow_symlinks=False).st_size
+                                total_size += file_size
+                                if allocation_unit_size is not None and estimated_size_on_disk is not None:
+                                    estimated_size_on_disk += self._allocated_size(file_size, allocation_unit_size)
                         except OSError:
                             unreadable_entries += 1
             except OSError:
@@ -56,9 +61,17 @@ class FolderInspector(FolderInspectionService):
             folder_count=folder_count,
             total_size=total_size,
             unreadable_entries=unreadable_entries,
+            allocation_unit_size=allocation_unit_size,
+            estimated_size_on_disk=estimated_size_on_disk,
         )
 
     @staticmethod
     def _raise_if_cancelled(is_cancelled: CancellationCheck | None) -> None:
         if is_cancelled is not None and is_cancelled():
             raise OperationCancelledError("Folder inspection cancelled.")
+
+    @staticmethod
+    def _allocated_size(file_size: int, allocation_unit_size: int) -> int:
+        if file_size <= 0:
+            return 0
+        return ((file_size + allocation_unit_size - 1) // allocation_unit_size) * allocation_unit_size

@@ -163,6 +163,8 @@ class FolderDetails:
     folder_count: int
     total_size: int
     unreadable_entries: int = 0
+    allocation_unit_size: int | None = None
+    estimated_size_on_disk: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

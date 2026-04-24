@@ -82,6 +82,7 @@ class _DeleteProgressTracker:
         self.latest_folder_bytes = 0
         self.latest_folder_total: int | None = None
         self.latest_item_succeeded = True
+        self.latest_message_override: str | None = None
 
     def mark_file_deleted(self, task: _DeleteFileTask) -> None:
         with self._lock:
@@ -96,6 +97,7 @@ class _DeleteProgressTracker:
             self.latest_folder_bytes = self.group_bytes.get(task.folder_key, 0)
             self.latest_folder_total = self.group_total_bytes.get(task.folder_key)
             self.latest_item_succeeded = True
+            self.latest_message_override = None
         self._signal.set()
 
     def mark_directory_deleted(self, task: _DeleteDirectoryTask) -> None:
@@ -109,6 +111,7 @@ class _DeleteProgressTracker:
             self.latest_folder_bytes = self.group_bytes.get(task.folder_key, 0)
             self.latest_folder_total = self.group_total_bytes.get(task.folder_key)
             self.latest_item_succeeded = True
+            self.latest_message_override = None
         self._signal.set()
 
     def mark_item_failed(self, *, relative_path: Path, folder_key: str, item_size: int | None) -> None:
@@ -122,6 +125,32 @@ class _DeleteProgressTracker:
             self.latest_folder_bytes = self.group_bytes.get(folder_key, 0)
             self.latest_folder_total = self.group_total_bytes.get(folder_key)
             self.latest_item_succeeded = False
+            self.latest_message_override = None
+        self._signal.set()
+
+    def mark_item_already_removed(self, *, relative_path: Path, folder_key: str, item_size: int | None) -> None:
+        with self._lock:
+            self.processed_steps += 1
+            self.latest_item = str(relative_path)
+            self.latest_folder = folder_key
+            self.latest_item_bytes = 0
+            self.latest_item_total = item_size
+            self.latest_folder_bytes = self.group_bytes.get(folder_key, 0)
+            self.latest_folder_total = self.group_total_bytes.get(folder_key)
+            self.latest_item_succeeded = True
+            self.latest_message_override = f"Skipped missing {relative_path}; it was already removed."
+        self._signal.set()
+
+    def mark_external_completion_detected(self) -> None:
+        with self._lock:
+            self.latest_item = "Target changed outside this job."
+            self.latest_folder = "Verifying final state."
+            self.latest_item_bytes = 0
+            self.latest_item_total = None
+            self.latest_folder_bytes = 0
+            self.latest_folder_total = None
+            self.latest_item_succeeded = True
+            self.latest_message_override = "Delete target changed externally; verifying final state."
         self._signal.set()
 
     def snapshot(self, *, status: JobStatus, message_override: str | None = None) -> DeleteProgressEvent:
@@ -131,9 +160,9 @@ class _DeleteProgressTracker:
             file_percent = None
             if self.latest_item is not None:
                 file_percent = 100 if self.latest_item_succeeded else 0
-            message = message_override or "Deleting selected items."
+            message = message_override or self.latest_message_override or "Deleting selected items."
             if message_override is None and self.latest_item:
-                message = f"Deleting {self.latest_item}"
+                message = self.latest_message_override or f"Deleting {self.latest_item}"
             return DeleteProgressEvent(
                 status=status,
                 level=MessageLevel.INFO,
@@ -318,10 +347,20 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
 
         max_workers = job.request.profile.parallel_workers if job.request.profile.parallel_enabled else 1
         executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="parallel-delete-files")
+        external_completion_signal = threading.Event()
         external_completion_detected = False
         executor_shutdown = False
         try:
-            futures = [executor.submit(self._delete_file_task, task=task, job=job, tracker=tracker) for task in inventory.file_tasks]
+            futures = [
+                executor.submit(
+                    self._delete_file_task,
+                    task=task,
+                    job=job,
+                    tracker=tracker,
+                    external_completion_signal=external_completion_signal,
+                )
+                for task in inventory.file_tasks
+            ]
             external_completion_detected = self._emit_progress_until_finished(
                 futures,
                 tracker_signal,
@@ -329,6 +368,7 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
                 on_event,
                 JobStatus.DELETING,
                 job=job,
+                external_completion_signal=external_completion_signal,
             )
             if external_completion_detected:
                 self._log_writer.write_line(
@@ -369,10 +409,20 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
                 break
             batch = directories_by_depth[depth]
             executor = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="parallel-delete-dirs")
+            external_completion_signal = threading.Event()
             external_completion_detected = False
             executor_shutdown = False
             try:
-                futures = [executor.submit(self._delete_directory_task, task=task, job=job, tracker=tracker) for task in batch]
+                futures = [
+                    executor.submit(
+                        self._delete_directory_task,
+                        task=task,
+                        job=job,
+                        tracker=tracker,
+                        external_completion_signal=external_completion_signal,
+                    )
+                    for task in batch
+                ]
                 external_completion_detected = self._emit_progress_until_finished(
                     futures,
                     tracker_signal,
@@ -380,6 +430,7 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
                     on_event,
                     JobStatus.DELETING,
                     job=job,
+                    external_completion_signal=external_completion_signal,
                 )
                 if external_completion_detected:
                     self._log_writer.write_line(
@@ -408,6 +459,7 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
         on_event: DeleteEventCallback,
         status: JobStatus,
         job: DeleteJob,
+        external_completion_signal: threading.Event | None = None,
     ) -> bool:
         future_list = list(futures)
         if not future_list:
@@ -418,9 +470,20 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
             tracker_signal.wait(self.PROGRESS_INTERVAL_SECONDS)
             tracker_signal.clear()
             on_event(tracker.snapshot(status=JobStatus.CANCELLING if self._cancel_requested else status))
+            if external_completion_signal is not None and external_completion_signal.is_set():
+                on_event(
+                    tracker.snapshot(
+                        status=JobStatus.VERIFYING,
+                        message_override="Delete target changed externally; verifying final state.",
+                    )
+                )
+                return True
             if not completed and not self._cancel_requested and time.monotonic() >= next_external_check:
                 next_external_check = time.monotonic() + self.EXTERNAL_COMPLETION_CHECK_SECONDS
                 if self._target_is_effectively_empty(job.request.target):
+                    if external_completion_signal is not None:
+                        external_completion_signal.set()
+                    tracker.mark_external_completion_detected()
                     on_event(
                         tracker.snapshot(
                             status=JobStatus.VERIFYING,
@@ -432,27 +495,109 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
                 break
         return False
 
-    def _delete_file_task(self, *, task: _DeleteFileTask, job: DeleteJob, tracker: _DeleteProgressTracker) -> None:
-        if self._cancel_requested:
+    def _delete_file_task(
+        self,
+        *,
+        task: _DeleteFileTask,
+        job: DeleteJob,
+        tracker: _DeleteProgressTracker,
+        external_completion_signal: threading.Event,
+    ) -> None:
+        if self._cancel_requested or external_completion_signal.is_set():
             return
         try:
-            self._remove_file(task.path)
-            self._log_writer.write_line(job.request.log_file, f"Deleted file {task.relative_path}")
-            tracker.mark_file_deleted(task)
+            removed = self._remove_file(task.path)
+            if self._cancel_requested or external_completion_signal.is_set():
+                return
+            if removed:
+                tracker.mark_file_deleted(task)
+                return
+            self._handle_already_removed_file(
+                task=task,
+                job=job,
+                tracker=tracker,
+                external_completion_signal=external_completion_signal,
+            )
         except OSError as exc:
             self._log_writer.write_line(job.request.log_file, f"Failed to delete {task.relative_path}: {exc}")
             tracker.mark_item_failed(relative_path=task.relative_path, folder_key=task.folder_key, item_size=task.size)
 
-    def _delete_directory_task(self, *, task: _DeleteDirectoryTask, job: DeleteJob, tracker: _DeleteProgressTracker) -> None:
-        if self._cancel_requested:
+    def _delete_directory_task(
+        self,
+        *,
+        task: _DeleteDirectoryTask,
+        job: DeleteJob,
+        tracker: _DeleteProgressTracker,
+        external_completion_signal: threading.Event,
+    ) -> None:
+        if self._cancel_requested or external_completion_signal.is_set():
             return
         try:
-            self._remove_directory(task.path)
-            self._log_writer.write_line(job.request.log_file, f"Deleted folder {task.relative_path}")
-            tracker.mark_directory_deleted(task)
+            removed = self._remove_directory(task.path)
+            if self._cancel_requested or external_completion_signal.is_set():
+                return
+            if removed:
+                tracker.mark_directory_deleted(task)
+                return
+            self._handle_already_removed_directory(
+                task=task,
+                job=job,
+                tracker=tracker,
+                external_completion_signal=external_completion_signal,
+            )
         except OSError as exc:
             self._log_writer.write_line(job.request.log_file, f"Failed to delete folder {task.relative_path}: {exc}")
             tracker.mark_item_failed(relative_path=task.relative_path, folder_key=task.folder_key, item_size=None)
+
+    def _handle_already_removed_file(
+        self,
+        *,
+        task: _DeleteFileTask,
+        job: DeleteJob,
+        tracker: _DeleteProgressTracker,
+        external_completion_signal: threading.Event,
+    ) -> None:
+        if self._target_is_effectively_empty(job.request.target):
+            self._signal_external_completion(
+                job=job,
+                tracker=tracker,
+                external_completion_signal=external_completion_signal,
+            )
+            return
+        tracker.mark_item_already_removed(relative_path=task.relative_path, folder_key=task.folder_key, item_size=task.size)
+
+    def _handle_already_removed_directory(
+        self,
+        *,
+        task: _DeleteDirectoryTask,
+        job: DeleteJob,
+        tracker: _DeleteProgressTracker,
+        external_completion_signal: threading.Event,
+    ) -> None:
+        if self._target_is_effectively_empty(job.request.target):
+            self._signal_external_completion(
+                job=job,
+                tracker=tracker,
+                external_completion_signal=external_completion_signal,
+            )
+            return
+        tracker.mark_item_already_removed(relative_path=task.relative_path, folder_key=task.folder_key, item_size=None)
+
+    def _signal_external_completion(
+        self,
+        *,
+        job: DeleteJob,
+        tracker: _DeleteProgressTracker,
+        external_completion_signal: threading.Event,
+    ) -> None:
+        if external_completion_signal.is_set():
+            return
+        external_completion_signal.set()
+        tracker.mark_external_completion_detected()
+        self._log_writer.write_line(
+            job.request.log_file,
+            "Delete target changed externally; cancelling pending stale delete tasks.",
+        )
 
     def _build_inventory(self, job: DeleteJob) -> _DeleteInventory:
         target = job.request.target
@@ -655,17 +800,17 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
             target_deleted=target_deleted,
         )
 
-    def _remove_file(self, path: Path) -> None:
+    def _remove_file(self, path: Path) -> bool:
         last_error: OSError | None = None
         for attempt in range(self.DELETE_RETRY_COUNT):
             if self._cancel_requested:
-                return
+                return False
             try:
                 self._clear_readonly(path)
                 os.remove(self._filesystem.windows_api_path(path))
-                return
+                return True
             except FileNotFoundError:
-                return
+                return False
             except OSError as exc:
                 last_error = exc
                 if attempt == self.DELETE_RETRY_COUNT - 1:
@@ -673,18 +818,19 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
                 time.sleep(self.DELETE_RETRY_DELAY_SECONDS)
         if last_error is not None:
             raise last_error
+        return False
 
-    def _remove_directory(self, path: Path) -> None:
+    def _remove_directory(self, path: Path) -> bool:
         last_error: OSError | None = None
         for attempt in range(self.DELETE_RETRY_COUNT):
             if self._cancel_requested:
-                return
+                return False
             try:
                 self._clear_readonly(path)
                 os.rmdir(self._filesystem.windows_api_path(path))
-                return
+                return True
             except FileNotFoundError:
-                return
+                return False
             except OSError as exc:
                 last_error = exc
                 if attempt == self.DELETE_RETRY_COUNT - 1:
@@ -692,6 +838,7 @@ class ParallelDeleteEngine(DeleteExecutionEngine):
                 time.sleep(self.DELETE_RETRY_DELAY_SECONDS)
         if last_error is not None:
             raise last_error
+        return False
 
     def _count_remaining_items(self, target: Path, *, delete_root: bool) -> int:
         if not self._filesystem.exists(target):
