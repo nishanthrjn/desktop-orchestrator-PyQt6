@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .enums import (
     CopyPlanAction,
+    DirectCopyEngine,
     FileClassification,
     JobStatus,
     MessageLevel,
@@ -26,10 +27,14 @@ class CopyProfile:
     retry_count: int = 2
     wait_seconds: int = 3
     tee_output: bool = True
+    direct_copy_engine: DirectCopyEngine = DirectCopyEngine.PARALLEL_FOLDER_COPY
+    parallel_copy_workers: int = 4
 
     def __post_init__(self) -> None:
         if not 1 <= self.multi_thread_count <= 128:
             raise ValueError("Robocopy multi_thread_count must be between 1 and 128.")
+        if not 1 <= self.parallel_copy_workers <= 32:
+            raise ValueError("Parallel copy worker count must be between 1 and 32.")
         if self.retry_count < 0:
             raise ValueError("Robocopy retry_count must be 0 or greater.")
         if self.wait_seconds < 0:
@@ -98,6 +103,17 @@ class ValidationResult:
         if not self.destination.is_valid:
             return self.destination.message
         return None
+
+
+@dataclass(frozen=True, slots=True)
+class FolderDetails:
+    """Aggregated metadata for an existing folder tree."""
+
+    path: Path
+    file_count: int
+    folder_count: int
+    total_size: int
+    unreadable_entries: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -226,6 +242,15 @@ class CopyProgressEvent:
     bytes_processed: int = 0
     bytes_total: int | None = None
     destination_path: Path | None = None
+    current_folder: str | None = None
+    folder_percent: int | None = None
+    file_percent: int | None = None
+    processed_folders: int | None = None
+    total_folders: int | None = None
+    item_bytes_processed: int = 0
+    item_bytes_total: int | None = None
+    folder_bytes_processed: int = 0
+    folder_bytes_total: int | None = None
 
 
 @dataclass(frozen=True, slots=True)

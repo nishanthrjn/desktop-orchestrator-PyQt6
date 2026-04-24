@@ -7,6 +7,7 @@ from PyQt6.QtCore import QObject, pyqtSignal, pyqtSlot
 from app.application.use_cases.cancel_copy_job import CancelCopyJobUseCase
 from app.application.use_cases.start_copy_job import StartCopyJobUseCase
 from app.domain.errors import DomainError
+from app.domain.models import CopyProfile
 
 
 class CopyWorker(QObject):
@@ -24,6 +25,7 @@ class CopyWorker(QObject):
         source_text: str,
         destination_text: str,
         create_destination: bool,
+        profile: CopyProfile,
     ) -> None:
         super().__init__()
         self._start_copy_job = start_copy_job
@@ -31,6 +33,7 @@ class CopyWorker(QObject):
         self._source_text = source_text
         self._destination_text = destination_text
         self._create_destination = create_destination
+        self._profile = profile
 
     @pyqtSlot()
     def run(self) -> None:
@@ -39,6 +42,7 @@ class CopyWorker(QObject):
                 source_text=self._source_text,
                 destination_text=self._destination_text,
                 create_destination=self._create_destination,
+                profile=self._profile,
                 on_event=self.progress.emit,
             )
             self.completed.emit(result)

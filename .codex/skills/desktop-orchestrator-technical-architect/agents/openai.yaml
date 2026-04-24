@@ -1,0 +1,4 @@
+interface:
+  display_name: "Desktop Orchestrator Technical Architect"
+  short_description: "Architecture guidance for this app"
+  default_prompt: "Use $desktop-orchestrator-technical-architect to design or evaluate an architectural change in this PyQt6 robocopy application."

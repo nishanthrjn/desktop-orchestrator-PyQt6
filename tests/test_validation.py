@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from app.application.use_cases.validate_copy_paths import ValidateCopyPathsUseCase
+from app.domain.enums import DirectCopyEngine
 from app.domain.models import CopyProfile
 from app.infrastructure.filesystem.local_filesystem import LocalFileSystem
 
@@ -63,6 +64,8 @@ class ValidateCopyPathsUseCaseTests(unittest.TestCase):
         self.assertEqual(profile.retry_count, 2)
         self.assertEqual(profile.wait_seconds, 3)
         self.assertTrue(profile.tee_output)
+        self.assertEqual(profile.parallel_copy_workers, 4)
+        self.assertEqual(profile.direct_copy_engine, DirectCopyEngine.PARALLEL_FOLDER_COPY)
 
 
 if __name__ == "__main__":

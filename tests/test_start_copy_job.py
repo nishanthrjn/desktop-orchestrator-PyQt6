@@ -73,6 +73,7 @@ class StartCopyJobUseCaseTests(unittest.TestCase):
                 source_text=str(source),
                 destination_text=str(destination),
                 create_destination=True,
+                profile=None,
                 on_event=events.append,
             )
 

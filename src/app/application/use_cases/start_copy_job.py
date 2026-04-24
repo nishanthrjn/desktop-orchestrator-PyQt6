@@ -7,7 +7,7 @@ from datetime import datetime
 from uuid import uuid4
 
 from app.application.services.active_operation_registry import ActiveOperationRegistry
-from app.domain.enums import JobStatus, MessageLevel
+from app.domain.enums import DirectCopyEngine, JobStatus, MessageLevel
 from app.domain.errors import CopyExecutionError, ValidationError
 from app.domain.models import CopyJob, CopyProfile, CopyProgressEvent, CopyRequest, CopyResult
 from app.domain.ports import CopyExecutionEngine, EventCallback, FileSystemGateway
@@ -42,6 +42,7 @@ class StartCopyJobUseCase:
         source_text: str,
         destination_text: str,
         create_destination: bool,
+        profile: CopyProfile | None,
         on_event: EventCallback,
     ) -> CopyResult:
         on_event(
@@ -89,7 +90,7 @@ class StartCopyJobUseCase:
                 destination=destination,
                 log_file=log_file,
                 create_destination=create_destination,
-                profile=self._default_profile,
+                profile=profile or self._default_profile,
             ),
         )
 
@@ -104,7 +105,11 @@ class StartCopyJobUseCase:
             CopyProgressEvent(
                 status=JobStatus.RUNNING,
                 level=MessageLevel.INFO,
-                message="Launching robocopy.",
+                message=(
+                    "Launching parallel folder copy."
+                    if job.request.profile.direct_copy_engine == DirectCopyEngine.PARALLEL_FOLDER_COPY
+                    else "Launching robocopy."
+                ),
                 log_file=log_file,
                 job_id=job.job_id,
             )

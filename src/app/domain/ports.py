@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Protocol
 
 from .enums import DuplicateDetectionMode
-from .models import CopyJob, CopyPlan, CopyProgressEvent, CopyResult, ScanProgressEvent, ScanResult
+from .models import CopyJob, CopyPlan, CopyProgressEvent, CopyResult, FolderDetails, ScanProgressEvent, ScanResult
 
 EventCallback = Callable[[CopyProgressEvent], None]
 ScanEventCallback = Callable[[ScanProgressEvent], None]
@@ -44,6 +44,13 @@ class CopyExecutionEngine(Protocol):
 
     def is_running(self) -> bool:
         """Return True if the engine is executing a job."""
+
+
+class FolderInspectionService(Protocol):
+    """Infrastructure contract for collecting folder metadata."""
+
+    def inspect(self, root: Path, is_cancelled: CancellationCheck | None = None) -> FolderDetails:
+        """Return aggregate details for an existing folder tree."""
 
 
 class DuplicateScanService(Protocol):

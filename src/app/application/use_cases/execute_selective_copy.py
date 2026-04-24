@@ -56,6 +56,7 @@ class ExecuteSelectiveCopyUseCase:
                 job_id=job_id,
                 total_items=len(plan.planned_items),
                 bytes_total=plan.bytes_to_copy,
+                total_folders=len({str(item.source_file.relative_path.parent) for item in plan.copyable_items}) or 1,
             )
         )
 

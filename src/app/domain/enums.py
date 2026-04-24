@@ -32,6 +32,11 @@ class OperationMode(str, Enum):
     DUPLICATE_AWARE = "Duplicate-Aware Copy"
 
 
+class DirectCopyEngine(str, Enum):
+    ROBOCOPY = "Robocopy"
+    PARALLEL_FOLDER_COPY = "Parallel Folder Copy"
+
+
 class DuplicateDetectionMode(str, Enum):
     PATH_AWARE = "Path-aware"
     GLOBAL_CONTENT = "Global content"

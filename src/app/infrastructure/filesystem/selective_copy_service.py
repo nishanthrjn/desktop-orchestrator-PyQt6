@@ -42,6 +42,12 @@ class BufferedSelectiveCopyService:
         bytes_copied = 0
         processed_items = 0
         total_items = len(plan.planned_items)
+        copyable_items = tuple(item for item in plan.planned_items if item.action == CopyPlanAction.COPY)
+        folder_total_bytes = self._build_folder_total_bytes(copyable_items)
+        folder_total_files = self._build_folder_total_files(copyable_items)
+        folder_bytes_completed = {key: 0 for key in folder_total_bytes}
+        folder_files_completed = {key: 0 for key in folder_total_files}
+        completed_folders: set[str] = set()
         created_folders: set[Path] = set()
 
         for item in plan.planned_items:
@@ -53,6 +59,7 @@ class BufferedSelectiveCopyService:
                 processed_items += 1
                 skipped_files += 1
                 reason = item.reason or "Skipped by copy plan."
+                current_folder = self._folder_key(item)
                 self._log_writer.write_line(log_file, f"Skipped {item.source_file.relative_path}: {reason}")
                 on_event(
                     self._build_progress_event(
@@ -66,6 +73,11 @@ class BufferedSelectiveCopyService:
                         bytes_copied=bytes_copied,
                         bytes_total=plan.bytes_to_copy,
                         destination_path=item.destination_path,
+                        current_folder=current_folder,
+                        folder_bytes_processed=folder_bytes_completed.get(current_folder, 0),
+                        folder_bytes_total=folder_total_bytes.get(current_folder),
+                        processed_folders=len(completed_folders),
+                        total_folders=len(folder_total_bytes),
                     )
                 )
                 continue
@@ -76,9 +88,25 @@ class BufferedSelectiveCopyService:
                     created_folders.add(item.destination_path.parent)
                     self._log_writer.write_line(log_file, f"Ensured destination folder {item.destination_path.parent}")
 
-                bytes_copied = self._copy_file(job_id, item, log_file, on_event, is_cancelled, processed_items, total_items, bytes_copied, plan.bytes_to_copy)
+                bytes_copied = self._copy_file(
+                    job_id,
+                    item,
+                    log_file,
+                    on_event,
+                    is_cancelled,
+                    processed_items,
+                    total_items,
+                    bytes_copied,
+                    plan.bytes_to_copy,
+                    folder_total_bytes,
+                    folder_bytes_completed,
+                    folder_files_completed,
+                    folder_total_files,
+                    completed_folders,
+                )
                 copied_files += 1
                 processed_items += 1
+                current_folder = self._folder_key(item)
                 self._log_writer.write_line(log_file, f"Copied {item.source_file.relative_path} to {item.destination_path}")
                 on_event(
                     self._build_progress_event(
@@ -92,6 +120,14 @@ class BufferedSelectiveCopyService:
                         bytes_copied=bytes_copied,
                         bytes_total=plan.bytes_to_copy,
                         destination_path=item.destination_path,
+                        current_folder=current_folder,
+                        folder_bytes_processed=folder_bytes_completed.get(current_folder, 0),
+                        folder_bytes_total=folder_total_bytes.get(current_folder),
+                        processed_folders=len(completed_folders),
+                        total_folders=len(folder_total_bytes),
+                        file_percent=100,
+                        item_bytes_processed=item.source_file.size,
+                        item_bytes_total=item.source_file.size,
                     )
                 )
             except InterruptedError:
@@ -100,6 +136,7 @@ class BufferedSelectiveCopyService:
             except OSError as exc:
                 failed_files += 1
                 processed_items += 1
+                current_folder = self._folder_key(item)
                 self._log_writer.write_line(log_file, f"Failed to copy {item.source_file.relative_path}: {exc}")
                 on_event(
                     self._build_progress_event(
@@ -113,6 +150,11 @@ class BufferedSelectiveCopyService:
                         bytes_copied=bytes_copied,
                         bytes_total=plan.bytes_to_copy,
                         destination_path=item.destination_path,
+                        current_folder=current_folder,
+                        folder_bytes_processed=folder_bytes_completed.get(current_folder, 0),
+                        folder_bytes_total=folder_total_bytes.get(current_folder),
+                        processed_folders=len(completed_folders),
+                        total_folders=len(folder_total_bytes),
                     )
                 )
 
@@ -129,9 +171,15 @@ class BufferedSelectiveCopyService:
         total_items: int,
         bytes_copied: int,
         bytes_total: int,
+        folder_total_bytes: dict[str, int],
+        folder_bytes_completed: dict[str, int],
+        folder_files_completed: dict[str, int],
+        folder_total_files: dict[str, int],
+        completed_folders: set[str],
     ) -> int:
         temporary_path = item.destination_path.with_name(f".{item.destination_path.name}.part-{job_id}-{uuid4().hex[:6]}")
         bytes_written = 0
+        current_folder = self._folder_key(item)
         try:
             with self._filesystem.open_binary(item.source_file.absolute_path, "rb") as source_handle:
                 with self._filesystem.open_binary(temporary_path, "wb") as destination_handle:
@@ -156,6 +204,14 @@ class BufferedSelectiveCopyService:
                                 bytes_copied=total_bytes_written,
                                 bytes_total=bytes_total,
                                 destination_path=item.destination_path,
+                                current_folder=current_folder,
+                                folder_bytes_processed=folder_bytes_completed.get(current_folder, 0) + bytes_written,
+                                folder_bytes_total=folder_total_bytes.get(current_folder),
+                                processed_folders=len(completed_folders),
+                                total_folders=len(folder_total_bytes),
+                                file_percent=self._percent(bytes_written, item.source_file.size),
+                                item_bytes_processed=bytes_written,
+                                item_bytes_total=item.source_file.size,
                             )
                         )
             self._filesystem.copy_stat(item.source_file.absolute_path, temporary_path)
@@ -163,6 +219,10 @@ class BufferedSelectiveCopyService:
         except Exception:
             self._filesystem.remove_file(temporary_path, missing_ok=True)
             raise
+        folder_bytes_completed[current_folder] = folder_bytes_completed.get(current_folder, 0) + bytes_written
+        folder_files_completed[current_folder] = folder_files_completed.get(current_folder, 0) + 1
+        if folder_files_completed[current_folder] >= folder_total_files.get(current_folder, 0):
+            completed_folders.add(current_folder)
         return bytes_copied + bytes_written
 
     def _build_progress_event(
@@ -177,6 +237,14 @@ class BufferedSelectiveCopyService:
         bytes_copied: int,
         bytes_total: int,
         destination_path: Path,
+        current_folder: str,
+        folder_bytes_processed: int,
+        folder_bytes_total: int | None,
+        processed_folders: int,
+        total_folders: int,
+        file_percent: int | None = None,
+        item_bytes_processed: int = 0,
+        item_bytes_total: int | None = None,
     ) -> CopyProgressEvent:
         percent = 100 if bytes_total == 0 else int((bytes_copied / max(1, bytes_total)) * 100)
         return CopyProgressEvent(
@@ -192,7 +260,47 @@ class BufferedSelectiveCopyService:
             bytes_processed=bytes_copied,
             bytes_total=bytes_total,
             destination_path=destination_path,
+            current_folder=current_folder,
+            folder_percent=self._percent(folder_bytes_processed, folder_bytes_total),
+            file_percent=file_percent,
+            processed_folders=processed_folders,
+            total_folders=total_folders,
+            item_bytes_processed=item_bytes_processed,
+            item_bytes_total=item_bytes_total,
+            folder_bytes_processed=folder_bytes_processed,
+            folder_bytes_total=folder_bytes_total,
         )
+
+    @staticmethod
+    def _folder_key(item: PlannedCopyItem) -> str:
+        parent = item.source_file.relative_path.parent
+        if parent == Path("."):
+            return "[root files]"
+        return str(parent)
+
+    @staticmethod
+    def _build_folder_total_bytes(items: tuple[PlannedCopyItem, ...]) -> dict[str, int]:
+        totals: dict[str, int] = {}
+        for item in items:
+            key = BufferedSelectiveCopyService._folder_key(item)
+            totals[key] = totals.get(key, 0) + item.source_file.size
+        return totals
+
+    @staticmethod
+    def _build_folder_total_files(items: tuple[PlannedCopyItem, ...]) -> dict[str, int]:
+        totals: dict[str, int] = {}
+        for item in items:
+            key = BufferedSelectiveCopyService._folder_key(item)
+            totals[key] = totals.get(key, 0) + 1
+        return totals
+
+    @staticmethod
+    def _percent(processed: int, total: int | None) -> int | None:
+        if total is None:
+            return None
+        if total <= 0:
+            return 100
+        return max(0, min(100, int((processed / total) * 100)))
 
     @staticmethod
     def _build_result(

@@ -137,6 +137,13 @@ class RobocopyExecutor(CopyExecutionEngine):
             return
         status = JobStatus.CANCELLING if self._cancel_requested else JobStatus.RUNNING
         percent = parsed.percent if parsed is not None else None
+        current_item = parsed.current_item if parsed is not None else None
+        current_folder = None
+        if current_item:
+            try:
+                current_folder = str(os.path.dirname(current_item)) or "[root files]"
+            except OSError:
+                current_folder = None
         on_event(
             CopyProgressEvent(
                 status=status,
@@ -144,9 +151,11 @@ class RobocopyExecutor(CopyExecutionEngine):
                 message=parsed.message if parsed is not None else line,
                 raw_line=line,
                 percent=percent,
-                current_item=parsed.current_item if parsed is not None else None,
+                current_item=current_item,
                 log_file=job.request.log_file,
                 job_id=job.job_id,
+                current_folder=current_folder,
+                file_percent=percent,
             )
         )
         self._last_ui_event_at = time.monotonic()

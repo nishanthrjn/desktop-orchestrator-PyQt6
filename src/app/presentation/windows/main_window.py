@@ -7,9 +7,10 @@ import logging
 from pathlib import Path
 from datetime import datetime
 
-from PyQt6.QtCore import QMetaObject, QThread, Qt, pyqtSignal, QTimer
+from PyQt6.QtCore import QMetaObject, QThread, Qt, QTimer
 from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence, QTextOption
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -25,24 +26,27 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QSpinBox,
     QTableView,
     QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
+from app.application.use_cases.inspect_folder import InspectFolderUseCase
 from app.application.use_cases.cancel_active_operation import CancelActiveOperationUseCase
 from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
 from app.application.use_cases.scan_for_duplicates import ScanForDuplicatesUseCase
 from app.application.use_cases.start_copy_job import StartCopyJobUseCase
 from app.application.use_cases.validate_paths import ValidatePathsUseCase
-from app.domain.enums import DuplicateDetectionMode, JobStatus, MessageLevel, OperationMode, OverwritePolicy
-from app.domain.models import CopyProgressEvent, CopyResult, CopySelection, ScanProgressEvent, ScanResult
+from app.domain.enums import DirectCopyEngine, DuplicateDetectionMode, JobStatus, MessageLevel, OperationMode, OverwritePolicy
+from app.domain.models import CopyProfile, CopyProgressEvent, CopyResult, CopySelection, FolderDetails, ScanProgressEvent, ScanResult
 from app.presentation.models.duplicate_results_filter_model import DuplicateResultsFilterModel
 from app.presentation.models.duplicate_results_table_model import DuplicateResultsTableModel
 from app.presentation.viewmodels.main_window_view_model import MainWindowViewModel
 from app.presentation.workers.copy_worker import CopyWorker
 from app.presentation.workers.duplicate_scan_worker import DuplicateScanWorker
+from app.presentation.workers.folder_details_worker import FolderDetailsWorker
 from app.presentation.workers.selective_copy_worker import SelectiveCopyWorker
 
 
@@ -56,6 +60,7 @@ class MainWindow(QMainWindow):
     def __init__(
         self,
         validator: ValidatePathsUseCase,
+        inspect_folder: InspectFolderUseCase,
         start_copy_job: StartCopyJobUseCase,
         scan_for_duplicates: ScanForDuplicatesUseCase,
         execute_selective_copy: ExecuteSelectiveCopyUseCase,
@@ -64,6 +69,7 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
         self._validator = validator
+        self._inspect_folder = inspect_folder
         self._start_copy_job = start_copy_job
         self._scan_for_duplicates = scan_for_duplicates
         self._execute_selective_copy = execute_selective_copy
@@ -81,6 +87,19 @@ class MainWindow(QMainWindow):
         self._pending_copy_event: CopyProgressEvent | None = None
         self._pending_scan_event: ScanProgressEvent | None = None
         self._dropped_log_line_count = 0
+        self._source_folder_details: FolderDetails | None = None
+        self._destination_folder_details: FolderDetails | None = None
+        self._folder_detail_threads: dict[str, QThread | None] = {"source": None, "destination": None}
+        self._folder_detail_workers: dict[str, FolderDetailsWorker | None] = {"source": None, "destination": None}
+        self._folder_detail_pending: dict[str, bool] = {"source": False, "destination": False}
+        self._source_details_timer = QTimer(self)
+        self._source_details_timer.setSingleShot(True)
+        self._source_details_timer.setInterval(250)
+        self._source_details_timer.timeout.connect(lambda: self._start_folder_details_worker("source"))
+        self._destination_details_timer = QTimer(self)
+        self._destination_details_timer.setSingleShot(True)
+        self._destination_details_timer.setInterval(250)
+        self._destination_details_timer.timeout.connect(lambda: self._start_folder_details_worker("destination"))
         self._ui_flush_timer = QTimer(self)
         self._ui_flush_timer.setSingleShot(True)
         self._ui_flush_timer.setInterval(self._UI_FLUSH_INTERVAL_MS)
@@ -161,6 +180,14 @@ class MainWindow(QMainWindow):
         self.overwrite_policy_combo.addItem(OverwritePolicy.OVERWRITE.value, OverwritePolicy.OVERWRITE)
         self.overwrite_policy_combo.addItem(OverwritePolicy.RENAME.value, OverwritePolicy.RENAME)
 
+        self.parallel_copy_checkbox = QCheckBox("Enable Parallel Folder Copy")
+        self.parallel_copy_checkbox.setChecked(True)
+        self.parallel_workers_label = QLabel("Parallel Workers")
+        self.parallel_workers_label.setObjectName("sectionLabel")
+        self.parallel_workers_spin = QSpinBox()
+        self.parallel_workers_spin.setRange(1, 16)
+        self.parallel_workers_spin.setValue(4)
+
         source_label = QLabel("&Source Folder")
         source_label.setObjectName("sectionLabel")
         self.source_input = QLineEdit()
@@ -179,9 +206,15 @@ class MainWindow(QMainWindow):
         self.source_feedback_label = QLabel("Select a source folder.")
         self.source_feedback_label.setObjectName("feedbackLabel")
         self.source_feedback_label.setWordWrap(True)
+        self.source_details_label = QLabel("Folder details will appear after you select an existing source folder.")
+        self.source_details_label.setObjectName("metaLabel")
+        self.source_details_label.setWordWrap(True)
         self.destination_feedback_label = QLabel("Select a destination folder.")
         self.destination_feedback_label.setObjectName("feedbackLabel")
         self.destination_feedback_label.setWordWrap(True)
+        self.destination_details_label = QLabel("Folder details will appear after you select an existing destination folder.")
+        self.destination_details_label.setObjectName("metaLabel")
+        self.destination_details_label.setWordWrap(True)
 
         config_layout.addWidget(mode_label, 0, 0)
         config_layout.addWidget(self.operation_mode_combo, 1, 0)
@@ -189,16 +222,21 @@ class MainWindow(QMainWindow):
         config_layout.addWidget(self.detection_mode_combo, 1, 1)
         config_layout.addWidget(self.overwrite_policy_label, 0, 2)
         config_layout.addWidget(self.overwrite_policy_combo, 1, 2)
+        config_layout.addWidget(self.parallel_copy_checkbox, 2, 0, 1, 2)
+        config_layout.addWidget(self.parallel_workers_label, 2, 2)
+        config_layout.addWidget(self.parallel_workers_spin, 3, 2)
 
-        config_layout.addWidget(source_label, 2, 0)
-        config_layout.addWidget(self.source_input, 3, 0, 1, 2)
-        config_layout.addWidget(self.source_browse_button, 3, 2)
-        config_layout.addWidget(self.source_feedback_label, 4, 0, 1, 3)
+        config_layout.addWidget(source_label, 4, 0)
+        config_layout.addWidget(self.source_input, 5, 0, 1, 2)
+        config_layout.addWidget(self.source_browse_button, 5, 2)
+        config_layout.addWidget(self.source_feedback_label, 6, 0, 1, 3)
+        config_layout.addWidget(self.source_details_label, 7, 0, 1, 3)
 
-        config_layout.addWidget(destination_label, 5, 0)
-        config_layout.addWidget(self.destination_input, 6, 0, 1, 2)
-        config_layout.addWidget(self.destination_browse_button, 6, 2)
-        config_layout.addWidget(self.destination_feedback_label, 7, 0, 1, 3)
+        config_layout.addWidget(destination_label, 8, 0)
+        config_layout.addWidget(self.destination_input, 9, 0, 1, 2)
+        config_layout.addWidget(self.destination_browse_button, 9, 2)
+        config_layout.addWidget(self.destination_feedback_label, 10, 0, 1, 3)
+        config_layout.addWidget(self.destination_details_label, 11, 0, 1, 3)
 
         config_layout.setColumnStretch(0, 2)
         config_layout.setColumnStretch(1, 2)
@@ -271,20 +309,79 @@ class MainWindow(QMainWindow):
         progress_layout.setContentsMargins(20, 18, 20, 18)
         progress_layout.setSpacing(10)
 
+        progress_header_layout = QHBoxLayout()
+        progress_header_layout.setContentsMargins(0, 0, 0, 0)
+        progress_header_layout.setSpacing(10)
         progress_title = QLabel("Progress")
         progress_title.setObjectName("sectionLabel")
+        self.progress_details_toggle_button = QToolButton()
+        self.progress_details_toggle_button.setCheckable(True)
+        self.progress_details_toggle_button.setChecked(False)
+        self.progress_details_toggle_button.setText("Show Details")
+        self.progress_details_toggle_button.setArrowType(Qt.ArrowType.RightArrow)
+        self.progress_details_toggle_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        progress_header_layout.addWidget(progress_title)
+        progress_header_layout.addStretch(1)
+        progress_header_layout.addWidget(self.progress_details_toggle_button)
+
+        overall_label = QLabel("Overall Progress")
+        overall_label.setObjectName("metaLabel")
         self.progress_bar = QProgressBar()
         self.progress_bar.setTextVisible(False)
         self.progress_label = QLabel("Ready for a new file operation.")
         self.progress_label.setWordWrap(True)
+        self.progress_summary_label = QLabel("No copy metrics available yet.")
+        self.progress_summary_label.setObjectName("metaLabel")
+        self.progress_summary_label.setWordWrap(True)
+
+        self.progress_details_widget = QWidget()
+        progress_details_layout = QVBoxLayout(self.progress_details_widget)
+        progress_details_layout.setContentsMargins(0, 0, 0, 0)
+        progress_details_layout.setSpacing(8)
+
+        file_label = QLabel("Current File")
+        file_label.setObjectName("metaLabel")
+        self.file_progress_bar = QProgressBar()
+        self.file_progress_bar.setTextVisible(False)
+        self.file_progress_label = QLabel("No file activity yet.")
+        self.file_progress_label.setObjectName("metaLabel")
+        self.file_progress_label.setWordWrap(True)
+
+        folder_label = QLabel("Current Folder")
+        folder_label.setObjectName("metaLabel")
+        self.folder_progress_bar = QProgressBar()
+        self.folder_progress_bar.setTextVisible(False)
+        self.folder_progress_label = QLabel("No folder activity yet.")
+        self.folder_progress_label.setObjectName("metaLabel")
+        self.folder_progress_label.setWordWrap(True)
+
+        self.current_folder_label = QLabel("No folder activity yet.")
+        self.current_folder_label.setObjectName("metaLabel")
+        self.current_folder_label.setWordWrap(True)
         self.current_item_label = QLabel("No file activity yet.")
         self.current_item_label.setObjectName("metaLabel")
         self.current_item_label.setWordWrap(True)
+        self.progress_stats_label = QLabel("0 files processed.")
+        self.progress_stats_label.setObjectName("metaLabel")
+        self.progress_stats_label.setWordWrap(True)
 
-        progress_layout.addWidget(progress_title)
+        progress_details_layout.addWidget(file_label)
+        progress_details_layout.addWidget(self.file_progress_bar)
+        progress_details_layout.addWidget(self.file_progress_label)
+        progress_details_layout.addWidget(folder_label)
+        progress_details_layout.addWidget(self.folder_progress_bar)
+        progress_details_layout.addWidget(self.folder_progress_label)
+        progress_details_layout.addWidget(self.current_folder_label)
+        progress_details_layout.addWidget(self.current_item_label)
+        progress_details_layout.addWidget(self.progress_stats_label)
+        self.progress_details_widget.setVisible(False)
+
+        progress_layout.addLayout(progress_header_layout)
+        progress_layout.addWidget(overall_label)
         progress_layout.addWidget(self.progress_bar)
         progress_layout.addWidget(self.progress_label)
-        progress_layout.addWidget(self.current_item_label)
+        progress_layout.addWidget(self.progress_summary_label)
+        progress_layout.addWidget(self.progress_details_widget)
         root_layout.addWidget(progress_card)
 
         actions_card = QFrame()
@@ -408,6 +505,8 @@ class MainWindow(QMainWindow):
         self.operation_mode_combo.currentIndexChanged.connect(self._on_operation_mode_changed)
         self.detection_mode_combo.currentIndexChanged.connect(self._on_detection_mode_changed)
         self.overwrite_policy_combo.currentIndexChanged.connect(self._render_state)
+        self.parallel_copy_checkbox.toggled.connect(self._render_state)
+        self.parallel_workers_spin.valueChanged.connect(self._render_state)
         self.source_browse_button.clicked.connect(self._browse_source)
         self.destination_browse_button.clicked.connect(self._browse_destination)
         self.start_button.clicked.connect(self._start_direct_copy)
@@ -418,6 +517,7 @@ class MainWindow(QMainWindow):
         self.filter_combo.currentTextChanged.connect(self._filter_model.set_filter_name)
         self.cancel_button.clicked.connect(self._cancel_active_operation)
         self.log_toggle_button.toggled.connect(self._toggle_log_panel)
+        self.progress_details_toggle_button.toggled.connect(self._toggle_progress_details)
         self._results_model.selection_changed.connect(self._render_state)
 
     def _browse_source(self) -> None:
@@ -433,6 +533,8 @@ class MainWindow(QMainWindow):
     def _on_inputs_changed(self) -> None:
         self._refresh_validation()
         self._invalidate_scan_result_if_stale()
+        self._schedule_folder_details_refresh("source")
+        self._schedule_folder_details_refresh("destination")
 
     def _on_operation_mode_changed(self) -> None:
         mode = self.operation_mode_combo.currentData()
@@ -483,6 +585,7 @@ class MainWindow(QMainWindow):
             source_text=self.source_input.text(),
             destination_text=self.destination_input.text(),
             create_destination=create_destination,
+            profile=self._current_copy_profile(),
         )
         self._start_worker(worker, kind="direct-copy")
 
@@ -565,6 +668,82 @@ class MainWindow(QMainWindow):
         self.log_panel.setVisible(visible)
         self.log_toggle_button.setText("Hide Logs" if visible else "Show Logs")
 
+    def _toggle_progress_details(self, visible: bool) -> None:
+        self.progress_details_widget.setVisible(visible)
+        self.progress_details_toggle_button.setText("Hide Details" if visible else "Show Details")
+        self.progress_details_toggle_button.setArrowType(
+            Qt.ArrowType.DownArrow if visible else Qt.ArrowType.RightArrow
+        )
+
+    def _schedule_folder_details_refresh(self, role: str) -> None:
+        self._folder_detail_pending[role] = True
+        timer = self._source_details_timer if role == "source" else self._destination_details_timer
+        timer.start()
+
+    def _start_folder_details_worker(self, role: str) -> None:
+        if self._folder_detail_threads[role] is not None:
+            return
+
+        existing_path = self._folder_details_path_for_role(role)
+        self._folder_detail_pending[role] = False
+        if existing_path is None:
+            if role == "source":
+                self._source_folder_details = None
+            else:
+                self._destination_folder_details = None
+            self._render_state()
+            return
+
+        worker = FolderDetailsWorker(role=role, path_text=str(existing_path), inspect_folder=self._inspect_folder)
+        thread = QThread(self)
+        self._folder_detail_workers[role] = worker
+        self._folder_detail_threads[role] = thread
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.completed.connect(self._on_folder_details_completed)
+        worker.failed.connect(self._on_folder_details_failed)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(lambda role=role: self._on_folder_details_thread_finished(role))
+        thread.start()
+
+    def _on_folder_details_completed(self, role: str, details: FolderDetails) -> None:
+        active_path = self._folder_details_path_for_role(role)
+        if active_path is None or active_path != details.path:
+            return
+        if role == "source":
+            self._source_folder_details = details
+        else:
+            self._destination_folder_details = details
+        self._render_state()
+
+    def _on_folder_details_failed(self, role: str, _message: str) -> None:
+        if role == "source":
+            self._source_folder_details = None
+        else:
+            self._destination_folder_details = None
+        self._render_state()
+
+    def _on_folder_details_thread_finished(self, role: str) -> None:
+        self._folder_detail_workers[role] = None
+        self._folder_detail_threads[role] = None
+        if self._folder_detail_pending[role]:
+            self._start_folder_details_worker(role)
+
+    def _folder_details_path_for_role(self, role: str) -> Path | None:
+        if role == "source":
+            if self._latest_validation.source.is_valid and self._latest_validation.normalized_source is not None:
+                return self._latest_validation.normalized_source
+            return None
+        if (
+            self._latest_validation.destination.is_valid
+            and self._latest_validation.destination_exists
+            and self._latest_validation.normalized_destination is not None
+        ):
+            return self._latest_validation.normalized_destination
+        return None
+
     def _select_all_non_duplicates(self) -> None:
         self._results_model.select_all_non_duplicates()
 
@@ -634,13 +813,20 @@ class MainWindow(QMainWindow):
             state.destination_feedback,
             self._latest_validation.destination.is_valid,
         )
+        self.source_details_label.setText(self._format_folder_details("source"))
+        self.destination_details_label.setText(self._format_folder_details("destination"))
 
         self.status_badge.setText(state.status.value)
         self._set_badge_tone(state.status_level)
         self.status_message_label.setText(state.status_message)
         self.current_log_label.setText(state.current_log_path)
         self.progress_label.setText(state.progress_message)
-        self.current_item_label.setText(state.current_item)
+        self.progress_summary_label.setText(self._format_progress_summary())
+        self.current_folder_label.setText(f"Folder: {state.current_folder}")
+        self.current_item_label.setText(f"File: {state.current_item}")
+        self.file_progress_label.setText(self._format_file_progress())
+        self.folder_progress_label.setText(self._format_folder_progress())
+        self.progress_stats_label.setText(self._format_progress_stats())
 
         if state.is_busy and state.last_percent is None:
             self.progress_bar.setRange(0, 0)
@@ -652,6 +838,8 @@ class MainWindow(QMainWindow):
                 self.progress_bar.setValue(100)
             else:
                 self.progress_bar.setValue(0)
+        self._set_progress_bar_value(self.file_progress_bar, state.file_percent)
+        self._set_progress_bar_value(self.folder_progress_bar, state.folder_percent)
 
         is_busy = state.is_busy
         is_direct_mode = self._selected_operation_mode() == OperationMode.DIRECT_COPY
@@ -668,6 +856,11 @@ class MainWindow(QMainWindow):
         self.results_card.setVisible(not is_direct_mode)
         self.detection_mode_combo.setEnabled(not is_direct_mode and not is_busy)
         self.overwrite_policy_combo.setEnabled(not is_direct_mode and not is_busy)
+        self.parallel_copy_checkbox.setVisible(is_direct_mode)
+        self.parallel_workers_label.setVisible(is_direct_mode)
+        self.parallel_workers_spin.setVisible(is_direct_mode)
+        self.parallel_copy_checkbox.setEnabled(is_direct_mode and not is_busy)
+        self.parallel_workers_spin.setEnabled(is_direct_mode and not is_busy and self.parallel_copy_checkbox.isChecked())
 
         self.source_input.setEnabled(not is_busy)
         self.destination_input.setEnabled(not is_busy)
@@ -724,6 +917,16 @@ class MainWindow(QMainWindow):
             self._selected_detection_mode(),
         )
 
+    def _current_copy_profile(self) -> CopyProfile:
+        return CopyProfile(
+            direct_copy_engine=(
+                DirectCopyEngine.PARALLEL_FOLDER_COPY
+                if self.parallel_copy_checkbox.isChecked()
+                else DirectCopyEngine.ROBOCOPY
+            ),
+            parallel_copy_workers=self.parallel_workers_spin.value(),
+        )
+
     def _selected_operation_mode(self) -> OperationMode:
         return self.operation_mode_combo.currentData() or OperationMode.DIRECT_COPY
 
@@ -732,6 +935,96 @@ class MainWindow(QMainWindow):
 
     def _selected_overwrite_policy(self) -> OverwritePolicy:
         return self.overwrite_policy_combo.currentData() or OverwritePolicy.SKIP
+
+    def _format_folder_details(self, role: str) -> str:
+        details = self._source_folder_details if role == "source" else self._destination_folder_details
+        if details is not None:
+            unreadable = (
+                f" | {details.unreadable_entries} unreadable entries"
+                if details.unreadable_entries
+                else ""
+            )
+            return (
+                f"{details.file_count} files | {details.folder_count} folders | "
+                f"{self._format_bytes(details.total_size)}{unreadable}"
+            )
+        if role == "source":
+            if self._folder_detail_threads["source"] is not None:
+                return "Loading source folder details..."
+            return "Folder details will appear after you select an existing source folder."
+        if self._latest_validation.destination.is_valid and not self._latest_validation.destination_exists:
+            return "Destination folder does not exist yet. Details will appear after it is created."
+        if self._folder_detail_threads["destination"] is not None:
+            return "Loading destination folder details..."
+        return "Folder details will appear after you select an existing destination folder."
+
+    def _format_progress_summary(self) -> str:
+        state = self._view_model.state
+        percent = f"{state.last_percent}%" if state.last_percent is not None else "Working..."
+        file_counts = self._format_count_pair(state.processed_files, state.total_files, "files")
+        folder_counts = self._format_count_pair(state.processed_folders, state.total_folders, "folder groups")
+        bytes_text = (
+            f"{self._format_bytes(state.bytes_processed)} / {self._format_bytes(state.bytes_total)}"
+            if state.bytes_total is not None
+            else self._format_bytes(state.bytes_processed)
+        )
+        return f"{percent} | {file_counts} | {folder_counts} | {bytes_text}"
+
+    def _format_file_progress(self) -> str:
+        state = self._view_model.state
+        if state.item_bytes_total is not None:
+            percent = f"{state.file_percent}%" if state.file_percent is not None else "Working..."
+            return (
+                f"{percent} | {self._format_bytes(state.item_bytes_processed)} / "
+                f"{self._format_bytes(state.item_bytes_total)}"
+            )
+        return "No file activity yet."
+
+    def _format_folder_progress(self) -> str:
+        state = self._view_model.state
+        if state.folder_bytes_total is not None:
+            percent = f"{state.folder_percent}%" if state.folder_percent is not None else "Working..."
+            return (
+                f"{percent} | {self._format_bytes(state.folder_bytes_processed)} / "
+                f"{self._format_bytes(state.folder_bytes_total)}"
+            )
+        return "No folder activity yet."
+
+    def _format_progress_stats(self) -> str:
+        state = self._view_model.state
+        return (
+            f"Files processed: {self._format_count_pair(state.processed_files, state.total_files, '')} | "
+            f"Folder groups: {self._format_count_pair(state.processed_folders, state.total_folders, '')}"
+        )
+
+    @staticmethod
+    def _format_count_pair(processed: int, total: int | None, label: str) -> str:
+        base = f"{processed}/{total}" if total is not None else str(processed)
+        return f"{base} {label}".strip()
+
+    @staticmethod
+    def _format_bytes(value: int | None) -> str:
+        if value is None:
+            return "Unknown size"
+        if value < 1024:
+            return f"{value} B"
+        units = ["KB", "MB", "GB", "TB"]
+        size = float(value)
+        unit = "B"
+        for unit in units:
+            size /= 1024.0
+            if size < 1024.0:
+                return f"{size:.1f} {unit}"
+        return f"{size:.1f} PB"
+
+    @staticmethod
+    def _set_progress_bar_value(progress_bar: QProgressBar, percent: int | None) -> None:
+        if percent is None:
+            progress_bar.setRange(0, 100)
+            progress_bar.setValue(0)
+            return
+        progress_bar.setRange(0, 100)
+        progress_bar.setValue(percent)
 
     def _set_badge_tone(self, level: MessageLevel) -> None:
         self.status_badge.setProperty("tone", level.value)

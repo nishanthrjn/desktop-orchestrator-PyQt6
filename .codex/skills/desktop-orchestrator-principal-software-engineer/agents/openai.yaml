@@ -1,0 +1,4 @@
+interface:
+  display_name: "Desktop Orchestrator Principal Engineer"
+  short_description: "Lead implementation guidance for this app"
+  default_prompt: "Use $desktop-orchestrator-principal-software-engineer to implement or review a change in this PyQt6 robocopy application."
