@@ -55,6 +55,7 @@ class MainWindowViewModel:
         JobStatus.VERIFYING,
         JobStatus.BUILDING_COPY_PLAN,
         JobStatus.COPYING_SELECTED,
+        JobStatus.COPYING_SELECTED_FOLDERS,
         JobStatus.CANCELLING,
     }
 

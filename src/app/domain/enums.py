@@ -7,7 +7,10 @@ from enum import Enum
 
 class JobStatus(str, Enum):
     IDLE = "Idle"
+    SOURCE_SELECTED = "Source Selected"
     VALIDATING = "Validating"
+    LOADING_FOLDERS = "Loading Folders"
+    FOLDERS_LOADED = "Folders Loaded"
     SCANNING = "Scanning"
     SCAN_COMPLETED = "Scan Completed"
     SCAN_FAILED = "Scan Failed"
@@ -16,6 +19,7 @@ class JobStatus(str, Enum):
     VERIFYING = "Verifying"
     BUILDING_COPY_PLAN = "Building Copy Plan"
     COPYING_SELECTED = "Copying Selected"
+    COPYING_SELECTED_FOLDERS = "Copying Selected Folders"
     CANCELLING = "Cancelling"
     COMPLETED = "Completed"
     FAILED = "Failed"
@@ -31,6 +35,7 @@ class MessageLevel(str, Enum):
 
 class OperationMode(str, Enum):
     DIRECT_COPY = "Direct Copy"
+    SELECTED_FOLDERS = "Selected Folders"
     DUPLICATE_AWARE = "Duplicate-Aware Copy"
 
 
@@ -67,3 +72,12 @@ class OverwritePolicy(str, Enum):
 class CopyPlanAction(str, Enum):
     COPY = "Copy"
     SKIP = "Skip"
+
+
+class FolderCopyStatus(str, Enum):
+    PENDING = "Pending"
+    RUNNING = "Running"
+    COMPLETED = "Completed"
+    FAILED = "Failed"
+    CANCELLED = "Cancelled"
+    SKIPPED = "Skipped"

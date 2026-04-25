@@ -12,7 +12,10 @@
 ### Application
 
 - `validate_paths.py` validates source and destination inputs with Windows-specific rules.
+- `load_source_child_folders.py` validates the source root and loads immediate child folders for selected-folder copy.
 - `start_copy_job.py` orchestrates direct robocopy execution.
+- `build_selected_folder_copy_plan.py` converts chosen source folders into deterministic robocopy jobs.
+- `execute_selected_folder_copy.py` runs sequential robocopy jobs for the selected-folder workflow.
 - `scan_for_duplicates.py` orchestrates the staged duplicate scan.
 - `build_copy_plan.py` turns reviewed scan items into a deterministic selective-copy plan.
 - `execute_selective_copy.py` runs the buffered selective-copy service.
@@ -20,17 +23,19 @@
 
 ### Domain
 
-- `enums.py` defines operation modes, duplicate detection modes, classifications, overwrite policy, and user-facing statuses.
-- `models.py` defines typed scan results, duplicate matches, file entries, copy selections, copy plans, and progress/result models.
+- `enums.py` defines operation modes, folder-copy statuses, duplicate detection modes, classifications, overwrite policy, and user-facing statuses.
+- `models.py` defines source folder items, selected-folder plans, folder-copy jobs, typed scan results, duplicate matches, file entries, copy selections, copy plans, and progress/result models.
 - `ports.py` defines the seams between application orchestration and infrastructure services.
 
 ### Infrastructure
 
 - `duplicates/candidate_index.py` indexes destination files by size and relative path.
+- `filesystem/folder_discovery.py` enumerates immediate child folders for the selected-folder workflow.
 - `hashing/content_hasher.py` performs staged BLAKE2b hashing with chunked reads.
 - `duplicates/scanner.py` performs destination-first indexing plus staged duplicate verification.
 - `filesystem/selective_copy_service.py` performs buffered selective copy with cancellation and logging.
 - `robocopy/executor.py` preserves the direct-copy engine.
+- `robocopy/folder_copy_executor.py` runs one robocopy process per selected folder while sharing a session log.
 - `logging/operation_log_writer.py` persists scan and selective-copy job logs.
 
 ## Runtime Flows
@@ -50,6 +55,16 @@
 3. The use case validates paths, creates a scan log path, and registers a cancellation token.
 4. `DuplicateScanner` indexes destination files, then classifies each source file.
 5. The final `ScanResult` populates the review table and summary panel.
+
+### Selected Folder Copy
+
+1. `MainWindow` switches into Selected Folder Copy mode and requests immediate child folders for the chosen source root.
+2. `SourceFolderDiscoveryWorker` calls `LoadSourceChildFoldersUseCase`.
+3. The use case validates the source root and delegates to `FileSystemFolderDiscoveryService`.
+4. The UI keeps only selected child folders checked and shows per-folder status.
+5. `SelectedFolderCopyWorker` calls `ExecuteSelectedFolderCopyUseCase`.
+6. The use case validates both roots, builds a `SelectedFolderCopyPlan`, registers cancellation, and delegates to `RobocopyFolderCopyExecutor`.
+7. The executor runs robocopy once per selected folder, appends to one session log, streams output, and reports per-folder completion or failure.
 
 ### Selective Copy
 

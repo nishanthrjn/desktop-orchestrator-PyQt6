@@ -10,6 +10,7 @@ from .enums import (
     CopyPlanAction,
     DirectCopyEngine,
     FileClassification,
+    FolderCopyStatus,
     JobStatus,
     MessageLevel,
     OverwritePolicy,
@@ -168,6 +169,31 @@ class FolderDetails:
 
 
 @dataclass(frozen=True, slots=True)
+class SourceFolderItem:
+    """Immediate child folder surfaced for selected-folder copy mode."""
+
+    name: str
+    absolute_path: Path
+    relative_path: Path
+    selected: bool = False
+    size: int | None = None
+    file_count: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FolderCopyJob:
+    """Single robocopy folder job inside a selected-folder copy session."""
+
+    source_folder: Path
+    destination_folder: Path
+    status: FolderCopyStatus = FolderCopyStatus.PENDING
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    error: str | None = None
+    exit_code: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class FileEntry:
     """Structured representation of a discovered file."""
 
@@ -260,6 +286,23 @@ class CopyPlan:
 
 
 @dataclass(frozen=True, slots=True)
+class SelectedFolderCopyPlan:
+    """Concrete robocopy instructions for copying selected source folders."""
+
+    source_root: Path
+    destination_root: Path
+    selected_folders: tuple[SourceFolderItem, ...]
+    total_folder_count: int
+    estimated_file_count: int | None = None
+    estimated_bytes: int | None = None
+    folder_jobs: tuple[FolderCopyJob, ...] = field(default_factory=tuple)
+
+    @property
+    def runnable_jobs(self) -> tuple[FolderCopyJob, ...]:
+        return tuple(job for job in self.folder_jobs if job.status == FolderCopyStatus.PENDING)
+
+
+@dataclass(frozen=True, slots=True)
 class ScanProgressEvent:
     """Progress event emitted while duplicate scanning is running."""
 
@@ -345,6 +388,11 @@ class CopyResult:
     skipped_files: int = 0
     failed_files: int = 0
     bytes_copied: int = 0
+    completed_folders: int = 0
+    failed_folders: int = 0
+    cancelled_folders: int = 0
+    skipped_folders: int = 0
+    total_folders: int = 0
 
 
 @dataclass(frozen=True, slots=True)

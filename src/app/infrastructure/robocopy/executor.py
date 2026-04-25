@@ -15,6 +15,7 @@ from app.domain.models import CopyJob, CopyProgressEvent, CopyResult
 from app.domain.ports import CopyExecutionEngine, EventCallback, FileSystemGateway
 
 from .command_builder import RobocopyCommandBuilder
+from .exit_codes import classify_robocopy_exit_code
 from .output_parser import RobocopyOutputParser
 
 
@@ -185,11 +186,13 @@ class RobocopyExecutor(CopyExecutionEngine):
         return MessageLevel.INFO
 
     def _build_result(self, job: CopyJob, exit_code: int | None) -> CopyResult:
-        if self._cancel_requested:
+        classification = classify_robocopy_exit_code(exit_code, cancelled=self._cancel_requested)
+
+        if classification.status == JobStatus.CANCELLED:
             return CopyResult(
                 job_id=job.job_id,
-                status=JobStatus.CANCELLED,
-                level=MessageLevel.WARNING,
+                status=classification.status,
+                level=classification.level,
                 summary="Copy cancelled by user. Partial files may already exist.",
                 log_file=job.request.log_file,
                 exit_code=exit_code,
@@ -198,18 +201,18 @@ class RobocopyExecutor(CopyExecutionEngine):
         if exit_code is None:
             return CopyResult(
                 job_id=job.job_id,
-                status=JobStatus.FAILED,
-                level=MessageLevel.ERROR,
+                status=classification.status,
+                level=classification.level,
                 summary="Copy failed before robocopy returned an exit code.",
                 log_file=job.request.log_file,
                 exit_code=exit_code,
             )
 
-        if exit_code >= 8:
+        if classification.is_failure:
             return CopyResult(
                 job_id=job.job_id,
-                status=JobStatus.FAILED,
-                level=MessageLevel.ERROR,
+                status=classification.status,
+                level=classification.level,
                 summary=f"Copy failed with robocopy exit code {exit_code}. Review the log for details.",
                 log_file=job.request.log_file,
                 exit_code=exit_code,
@@ -223,8 +226,8 @@ class RobocopyExecutor(CopyExecutionEngine):
             )
             return CopyResult(
                 job_id=job.job_id,
-                status=JobStatus.COMPLETED,
-                level=MessageLevel.SUCCESS,
+                status=classification.status,
+                level=classification.level,
                 summary=summary,
                 log_file=job.request.log_file,
                 exit_code=exit_code,
@@ -232,8 +235,8 @@ class RobocopyExecutor(CopyExecutionEngine):
 
         return CopyResult(
             job_id=job.job_id,
-            status=JobStatus.COMPLETED,
-            level=MessageLevel.WARNING,
+            status=classification.status,
+            level=classification.level,
             summary=f"Copy completed with robocopy exit code {exit_code}. Review the log for warnings.",
             log_file=job.request.log_file,
             exit_code=exit_code,

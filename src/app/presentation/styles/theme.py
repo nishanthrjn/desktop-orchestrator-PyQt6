@@ -171,7 +171,7 @@ def apply_dark_theme(app: QApplication) -> None:
             background-color: #4b8cff;
             border-radius: 8px;
         }
-        QPlainTextEdit, QTableView {
+        QPlainTextEdit, QTableView, QTreeWidget {
             background-color: #101319;
             border: 1px solid #252c36;
             border-radius: 12px;
@@ -179,6 +179,13 @@ def apply_dark_theme(app: QApplication) -> None:
             color: #dfe6ee;
             gridline-color: #20252d;
             alternate-background-color: #131820;
+        }
+        QTreeWidget::item {
+            padding: 6px 4px;
+        }
+        QTreeWidget::item:selected {
+            background-color: #223042;
+            color: #f7fbff;
         }
         QHeaderView::section {
             background-color: #161a21;

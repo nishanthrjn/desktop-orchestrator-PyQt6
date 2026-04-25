@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 from collections import deque
+from dataclasses import replace
 import logging
 from pathlib import Path
 from datetime import datetime
 
-from PyQt6.QtCore import QMetaObject, QThread, Qt, QTimer
+from PyQt6.QtCore import QMetaObject, QSignalBlocker, QThread, Qt, QTimer
 from PyQt6.QtGui import QAction, QCloseEvent, QKeySequence, QTextOption
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QCheckBox,
     QComboBox,
     QFileDialog,
@@ -30,6 +32,8 @@ from PyQt6.QtWidgets import (
     QTabWidget,
     QTableView,
     QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -37,12 +41,22 @@ from PyQt6.QtWidgets import (
 from app.application.use_cases.inspect_folder import InspectFolderUseCase
 from app.application.use_cases.cancel_active_operation import CancelActiveOperationUseCase
 from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
+from app.application.use_cases.execute_selected_folder_copy import ExecuteSelectedFolderCopyUseCase
+from app.application.use_cases.load_source_child_folders import LoadSourceChildFoldersUseCase
 from app.application.use_cases.scan_for_duplicates import ScanForDuplicatesUseCase
 from app.application.use_cases.start_copy_job import StartCopyJobUseCase
 from app.application.use_cases.start_delete_job import StartDeleteJobUseCase
 from app.application.use_cases.validate_delete_target import ValidateDeleteTargetUseCase
 from app.application.use_cases.validate_paths import ValidatePathsUseCase
-from app.domain.enums import DirectCopyEngine, DuplicateDetectionMode, JobStatus, MessageLevel, OperationMode, OverwritePolicy
+from app.domain.enums import (
+    DirectCopyEngine,
+    DuplicateDetectionMode,
+    FolderCopyStatus,
+    JobStatus,
+    MessageLevel,
+    OperationMode,
+    OverwritePolicy,
+)
 from app.domain.models import (
     CopyProfile,
     CopyProgressEvent,
@@ -54,6 +68,7 @@ from app.domain.models import (
     FolderDetails,
     ScanProgressEvent,
     ScanResult,
+    SourceFolderItem,
 )
 from app.presentation.models.duplicate_results_filter_model import DuplicateResultsFilterModel
 from app.presentation.models.duplicate_results_table_model import DuplicateResultsTableModel
@@ -62,7 +77,9 @@ from app.presentation.workers.copy_worker import CopyWorker
 from app.presentation.workers.delete_worker import DeleteWorker
 from app.presentation.workers.duplicate_scan_worker import DuplicateScanWorker
 from app.presentation.workers.folder_details_worker import FolderDetailsWorker
+from app.presentation.workers.selected_folder_copy_worker import SelectedFolderCopyWorker
 from app.presentation.workers.selective_copy_worker import SelectiveCopyWorker
+from app.presentation.workers.source_folder_discovery_worker import SourceFolderDiscoveryWorker
 
 
 class MainWindow(QMainWindow):
@@ -78,10 +95,12 @@ class MainWindow(QMainWindow):
         validator: ValidatePathsUseCase,
         delete_validator: ValidateDeleteTargetUseCase,
         inspect_folder: InspectFolderUseCase,
+        load_source_child_folders: LoadSourceChildFoldersUseCase,
         start_copy_job: StartCopyJobUseCase,
         start_delete_job: StartDeleteJobUseCase,
         scan_for_duplicates: ScanForDuplicatesUseCase,
         execute_selective_copy: ExecuteSelectiveCopyUseCase,
+        execute_selected_folder_copy: ExecuteSelectedFolderCopyUseCase,
         cancel_active_operation: CancelActiveOperationUseCase,
         logger: logging.Logger,
     ) -> None:
@@ -89,10 +108,12 @@ class MainWindow(QMainWindow):
         self._validator = validator
         self._delete_validator = delete_validator
         self._inspect_folder = inspect_folder
+        self._load_source_child_folders = load_source_child_folders
         self._start_copy_job = start_copy_job
         self._start_delete_job = start_delete_job
         self._scan_for_duplicates = scan_for_duplicates
         self._execute_selective_copy = execute_selective_copy
+        self._execute_selected_folder_copy = execute_selected_folder_copy
         self._cancel_active_operation_use_case = cancel_active_operation
         self._logger = logger
         self._view_model = MainWindowViewModel()
@@ -112,6 +133,14 @@ class MainWindow(QMainWindow):
         self._source_folder_details: FolderDetails | None = None
         self._destination_folder_details: FolderDetails | None = None
         self._delete_folder_details: FolderDetails | None = None
+        self._source_child_folders: tuple[SourceFolderItem, ...] = ()
+        self._source_child_folder_error: str | None = None
+        self._source_child_folder_thread: QThread | None = None
+        self._source_child_folder_worker: SourceFolderDiscoveryWorker | None = None
+        self._source_child_folder_pending = False
+        self._source_child_folder_loading = False
+        self._last_loaded_source_root: Path | None = None
+        self._folder_copy_statuses: dict[str, FolderCopyStatus] = {}
         self._folder_detail_threads: dict[str, QThread | None] = {"source": None, "destination": None, "delete": None}
         self._folder_detail_workers: dict[str, FolderDetailsWorker | None] = {
             "source": None,
@@ -131,6 +160,10 @@ class MainWindow(QMainWindow):
         self._delete_details_timer.setSingleShot(True)
         self._delete_details_timer.setInterval(250)
         self._delete_details_timer.timeout.connect(lambda: self._start_folder_details_worker("delete"))
+        self._source_child_folders_timer = QTimer(self)
+        self._source_child_folders_timer.setSingleShot(True)
+        self._source_child_folders_timer.setInterval(250)
+        self._source_child_folders_timer.timeout.connect(self._start_source_child_folder_worker)
         self._ui_flush_timer = QTimer(self)
         self._ui_flush_timer.setSingleShot(True)
         self._ui_flush_timer.setInterval(self._UI_FLUSH_INTERVAL_MS)
@@ -179,7 +212,7 @@ class MainWindow(QMainWindow):
         title = QLabel("Robocopy Orchestrator")
         title.setObjectName("titleLabel")
         subtitle = QLabel(
-            "Reliable Windows folder copy with direct robocopy mode and a review-first duplicate-aware workflow."
+            "Reliable Windows folder copy with direct robocopy, selected-folder copy, and a review-first duplicate-aware workflow."
         )
         subtitle.setObjectName("subtitleLabel")
         header_layout.addWidget(title)
@@ -211,6 +244,7 @@ class MainWindow(QMainWindow):
         mode_label.setObjectName("sectionLabel")
         self.operation_mode_combo = QComboBox()
         self.operation_mode_combo.addItem(OperationMode.DIRECT_COPY.value, OperationMode.DIRECT_COPY)
+        self.operation_mode_combo.addItem(OperationMode.SELECTED_FOLDERS.value, OperationMode.SELECTED_FOLDERS)
         self.operation_mode_combo.addItem(OperationMode.DUPLICATE_AWARE.value, OperationMode.DUPLICATE_AWARE)
 
         self.detection_mode_label = QLabel("Duplicate Matching")
@@ -288,6 +322,61 @@ class MainWindow(QMainWindow):
         config_layout.setColumnStretch(1, 2)
         config_layout.setColumnStretch(2, 1)
         copy_tab_layout.addWidget(config_card)
+
+        self.selected_folders_card = QFrame()
+        self.selected_folders_card.setObjectName("card")
+        selected_folders_layout = QVBoxLayout(self.selected_folders_card)
+        selected_folders_layout.setContentsMargins(18, 18, 18, 18)
+        selected_folders_layout.setSpacing(12)
+
+        selected_folders_header = QLabel("Source Child Folders")
+        selected_folders_header.setObjectName("sectionLabel")
+        selected_folders_hint = QLabel(
+            "Choose one or more immediate child folders from the selected source root. Only those folders will be copied."
+        )
+        selected_folders_hint.setObjectName("metaLabel")
+        selected_folders_hint.setWordWrap(True)
+
+        selected_folders_toolbar = QHBoxLayout()
+        selected_folders_toolbar.setContentsMargins(0, 0, 0, 0)
+        selected_folders_toolbar.setSpacing(10)
+        self.select_all_folders_button = QPushButton("Select All")
+        self.deselect_all_folders_button = QPushButton("Deselect All")
+        self.refresh_folders_button = QPushButton("Refresh")
+        selected_folders_toolbar.addWidget(self.select_all_folders_button)
+        selected_folders_toolbar.addWidget(self.deselect_all_folders_button)
+        selected_folders_toolbar.addWidget(self.refresh_folders_button)
+        selected_folders_toolbar.addStretch(1)
+
+        self.selected_folders_summary_label = QLabel("No folders selected.")
+        self.selected_folders_summary_label.setObjectName("metaLabel")
+        self.selected_folders_summary_label.setWordWrap(True)
+
+        self.selected_folders_state_label = QLabel(
+            "Select an existing source folder to load its immediate child folders."
+        )
+        self.selected_folders_state_label.setObjectName("metaLabel")
+        self.selected_folders_state_label.setWordWrap(True)
+
+        self.source_folders_tree = QTreeWidget()
+        self.source_folders_tree.setAlternatingRowColors(True)
+        self.source_folders_tree.setColumnCount(2)
+        self.source_folders_tree.setHeaderLabels(["Folder", "Status"])
+        self.source_folders_tree.setRootIsDecorated(False)
+        self.source_folders_tree.setUniformRowHeights(True)
+        self.source_folders_tree.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.source_folders_tree.setMinimumHeight(220)
+        self.source_folders_tree.header().setStretchLastSection(False)
+        self.source_folders_tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self.source_folders_tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+
+        selected_folders_layout.addWidget(selected_folders_header)
+        selected_folders_layout.addWidget(selected_folders_hint)
+        selected_folders_layout.addLayout(selected_folders_toolbar)
+        selected_folders_layout.addWidget(self.selected_folders_summary_label)
+        selected_folders_layout.addWidget(self.selected_folders_state_label)
+        selected_folders_layout.addWidget(self.source_folders_tree)
+        copy_tab_layout.addWidget(self.selected_folders_card)
 
         delete_card = QFrame()
         delete_card.setObjectName("card")
@@ -502,6 +591,14 @@ class MainWindow(QMainWindow):
         self.start_button.setProperty("variant", "primary")
         direct_actions_layout.addWidget(self.start_button)
 
+        self.selected_folder_actions_widget = QWidget()
+        selected_folder_actions_layout = QHBoxLayout(self.selected_folder_actions_widget)
+        selected_folder_actions_layout.setContentsMargins(0, 0, 0, 0)
+        selected_folder_actions_layout.setSpacing(12)
+        self.copy_selected_folders_button = QPushButton("Copy Selected Folders")
+        self.copy_selected_folders_button.setProperty("variant", "primary")
+        selected_folder_actions_layout.addWidget(self.copy_selected_folders_button)
+
         self.duplicate_actions_widget = QWidget()
         duplicate_actions_layout = QHBoxLayout(self.duplicate_actions_widget)
         duplicate_actions_layout.setContentsMargins(0, 0, 0, 0)
@@ -539,6 +636,7 @@ class MainWindow(QMainWindow):
         self.log_toggle_button.setText("Hide Logs")
 
         actions_layout.addWidget(self.direct_actions_widget)
+        actions_layout.addWidget(self.selected_folder_actions_widget)
         actions_layout.addWidget(self.duplicate_actions_widget)
         actions_layout.addWidget(self.delete_actions_widget)
         actions_layout.addStretch(1)
@@ -613,8 +711,8 @@ class MainWindow(QMainWindow):
         self.addAction(browse_destination_action)
 
     def _connect_signals(self) -> None:
-        self.source_input.textChanged.connect(self._on_inputs_changed)
-        self.destination_input.textChanged.connect(self._on_inputs_changed)
+        self.source_input.textChanged.connect(self._on_source_changed)
+        self.destination_input.textChanged.connect(self._on_destination_changed)
         self.delete_target_input.textChanged.connect(self._on_delete_target_changed)
         self.workflow_tabs.currentChanged.connect(self._on_workflow_tab_changed)
         self.operation_mode_combo.currentIndexChanged.connect(self._on_operation_mode_changed)
@@ -630,15 +728,20 @@ class MainWindow(QMainWindow):
         self.delete_browse_folder_button.clicked.connect(self._browse_delete_target_folder)
         self.delete_browse_file_button.clicked.connect(self._browse_delete_target_file)
         self.start_button.clicked.connect(self._start_direct_copy)
+        self.copy_selected_folders_button.clicked.connect(self._start_selected_folder_copy)
         self.delete_button.clicked.connect(self._start_delete_operation)
         self.scan_button.clicked.connect(self._start_duplicate_scan)
         self.copy_selected_button.clicked.connect(self._start_selective_copy)
+        self.select_all_folders_button.clicked.connect(self._select_all_source_folders)
+        self.deselect_all_folders_button.clicked.connect(self._deselect_all_source_folders)
+        self.refresh_folders_button.clicked.connect(self._refresh_source_child_folders)
         self.select_non_duplicates_button.clicked.connect(self._select_all_non_duplicates)
         self.deselect_all_button.clicked.connect(self._deselect_all)
         self.filter_combo.currentTextChanged.connect(self._filter_model.set_filter_name)
         self.cancel_button.clicked.connect(self._cancel_active_operation)
         self.log_toggle_button.toggled.connect(self._toggle_log_panel)
         self.progress_details_toggle_button.toggled.connect(self._toggle_progress_details)
+        self.source_folders_tree.itemChanged.connect(self._on_source_folder_item_changed)
         self._results_model.selection_changed.connect(self._render_state)
 
     def _browse_source(self) -> None:
@@ -661,10 +764,15 @@ class MainWindow(QMainWindow):
         if file_path:
             self.delete_target_input.setText(file_path)
 
-    def _on_inputs_changed(self) -> None:
+    def _on_source_changed(self) -> None:
         self._refresh_validation()
         self._invalidate_scan_result_if_stale()
         self._schedule_folder_details_refresh("source")
+        self._schedule_source_child_folders_refresh(reset_selection=True)
+
+    def _on_destination_changed(self) -> None:
+        self._refresh_validation()
+        self._invalidate_scan_result_if_stale()
         self._schedule_folder_details_refresh("destination")
 
     def _on_delete_target_changed(self) -> None:
@@ -675,6 +783,8 @@ class MainWindow(QMainWindow):
         mode = self.operation_mode_combo.currentData()
         if isinstance(mode, OperationMode):
             self._set_mode(mode)
+        if mode == OperationMode.SELECTED_FOLDERS:
+            self._schedule_source_child_folders_refresh(reset_selection=False)
         self._render_state()
 
     def _on_workflow_tab_changed(self) -> None:
@@ -825,6 +935,59 @@ class MainWindow(QMainWindow):
         )
         self._start_worker(worker, kind="scan")
 
+    def _start_selected_folder_copy(self) -> None:
+        self._refresh_validation()
+        if not self._latest_validation.source.is_valid or self._latest_validation.normalized_source is None:
+            self._show_message(
+                title="Invalid Source Folder",
+                text=self._latest_validation.source.message,
+                icon=QMessageBox.Icon.Warning,
+            )
+            return
+        if not self._latest_validation.destination.is_valid or self._latest_validation.normalized_destination is None:
+            self._show_message(
+                title="Invalid Destination Folder",
+                text=self._latest_validation.destination.message,
+                icon=QMessageBox.Icon.Warning,
+            )
+            return
+        if not self._latest_validation.destination_exists:
+            self._show_message(
+                title="Destination Required",
+                text="The destination folder must already exist before copying selected folders.",
+                icon=QMessageBox.Icon.Warning,
+            )
+            return
+
+        selected_folders = self._selected_source_folders()
+        if not selected_folders:
+            self._show_message(
+                title="No Folders Selected",
+                text="Select at least one source child folder before starting the copy.",
+                icon=QMessageBox.Icon.Warning,
+            )
+            return
+
+        self.log_view.clear()
+        self._reset_pending_ui_state()
+        self._prepare_selected_folder_statuses(selected_folders)
+        self._append_log("Preparing selected-folder robocopy session.")
+        self._view_model.set_status(
+            JobStatus.BUILDING_COPY_PLAN,
+            "Preparing the selected-folder copy plan.",
+            MessageLevel.INFO,
+        )
+        self._render_state()
+
+        worker = SelectedFolderCopyWorker(
+            execute_selected_folder_copy=self._execute_selected_folder_copy,
+            cancel_active_operation=self._cancel_active_operation_use_case,
+            source_text=self.source_input.text(),
+            destination_text=self.destination_input.text(),
+            selected_folders=selected_folders,
+        )
+        self._start_worker(worker, kind="selected-folder-copy")
+
     def _start_selective_copy(self) -> None:
         if self._scan_result is None or not self._results_model.selected_count():
             return
@@ -971,6 +1134,266 @@ class MainWindow(QMainWindow):
             return self._latest_validation.normalized_destination
         return None
 
+    def _refresh_source_child_folders(self) -> None:
+        self._schedule_source_child_folders_refresh(reset_selection=False, force=True)
+
+    def _schedule_source_child_folders_refresh(self, *, reset_selection: bool, force: bool = False) -> None:
+        normalized_source = self._latest_validation.normalized_source
+        if not self._latest_validation.source.is_valid or normalized_source is None:
+            self._source_child_folder_loading = False
+            self._source_child_folder_pending = False
+            self._source_child_folders = ()
+            self._folder_copy_statuses.clear()
+            self._last_loaded_source_root = None
+            self._source_child_folder_error = self._latest_validation.source.message
+            self._refresh_source_folder_tree()
+            self._render_state()
+            return
+
+        same_source = self._last_loaded_source_root == normalized_source
+        if reset_selection or not same_source:
+            self._source_child_folders = ()
+            self._folder_copy_statuses.clear()
+            self._refresh_source_folder_tree()
+
+        if (
+            not force
+            and same_source
+            and (self._source_child_folders or self._source_child_folder_error)
+            and self._source_child_folder_thread is None
+        ):
+            self._render_state()
+            return
+
+        self._source_child_folder_pending = True
+        self._source_child_folder_loading = True
+        self._source_child_folder_error = None
+        if self._selected_operation_mode() == OperationMode.SELECTED_FOLDERS and not self._view_model.state.is_busy:
+            self._view_model.set_status(JobStatus.LOADING_FOLDERS, "Loading immediate child folders.", MessageLevel.INFO)
+        if self._source_child_folder_worker is not None:
+            QMetaObject.invokeMethod(self._source_child_folder_worker, "request_cancel", Qt.ConnectionType.QueuedConnection)
+        self._source_child_folders_timer.start()
+        self._render_state()
+
+    def _start_source_child_folder_worker(self) -> None:
+        if self._source_child_folder_thread is not None:
+            return
+        if not self._latest_validation.source.is_valid or self._latest_validation.normalized_source is None:
+            self._source_child_folder_loading = False
+            self._source_child_folder_pending = False
+            self._render_state()
+            return
+
+        self._source_child_folder_pending = False
+        worker = SourceFolderDiscoveryWorker(
+            load_source_child_folders=self._load_source_child_folders,
+            source_text=str(self._latest_validation.normalized_source),
+        )
+        thread = QThread(self)
+        self._source_child_folder_worker = worker
+        self._source_child_folder_thread = thread
+        worker.moveToThread(thread)
+        thread.started.connect(worker.run)
+        worker.completed.connect(self._on_source_child_folders_loaded)
+        worker.failed.connect(self._on_source_child_folders_failed)
+        worker.finished.connect(thread.quit)
+        worker.finished.connect(worker.deleteLater)
+        thread.finished.connect(thread.deleteLater)
+        thread.finished.connect(self._on_source_child_folder_thread_finished)
+        thread.start()
+
+    def _on_source_child_folders_loaded(self, folders: tuple[SourceFolderItem, ...]) -> None:
+        selected_keys = {self._source_folder_key(item) for item in self._selected_source_folders()}
+        self._source_child_folders = tuple(
+            replace(folder, selected=self._source_folder_key(folder) in selected_keys) for folder in folders
+        )
+        loaded_keys = {self._source_folder_key(folder) for folder in self._source_child_folders}
+        self._folder_copy_statuses = {
+            key: status for key, status in self._folder_copy_statuses.items() if key in loaded_keys
+        }
+        self._source_child_folder_error = None
+        self._source_child_folder_loading = False
+        self._last_loaded_source_root = self._latest_validation.normalized_source
+        self._refresh_source_folder_tree()
+        if self._selected_operation_mode() == OperationMode.SELECTED_FOLDERS and not self._view_model.state.is_busy:
+            message = (
+                "No immediate child folders were found in the selected source."
+                if not folders
+                else f"Loaded {len(folders)} immediate child folder(s)."
+            )
+            self._view_model.set_status(JobStatus.FOLDERS_LOADED, message, MessageLevel.INFO)
+        self._render_state()
+
+    def _on_source_child_folders_failed(self, message: str) -> None:
+        self._source_child_folders = ()
+        self._folder_copy_statuses.clear()
+        self._source_child_folder_error = message
+        self._source_child_folder_loading = False
+        self._last_loaded_source_root = None
+        self._refresh_source_folder_tree()
+        if self._selected_operation_mode() == OperationMode.SELECTED_FOLDERS and not self._view_model.state.is_busy:
+            self._view_model.apply_failed(JobStatus.FAILED, message)
+        self._render_state()
+
+    def _on_source_child_folder_thread_finished(self) -> None:
+        self._source_child_folder_worker = None
+        self._source_child_folder_thread = None
+        if self._source_child_folder_pending:
+            self._start_source_child_folder_worker()
+
+    def _refresh_source_folder_tree(self) -> None:
+        blocker = QSignalBlocker(self.source_folders_tree)
+        self.source_folders_tree.clear()
+        for folder in self._source_child_folders:
+            tree_item = QTreeWidgetItem(self.source_folders_tree)
+            tree_item.setText(0, folder.name)
+            tree_item.setText(1, self._source_folder_status_text(folder))
+            tree_item.setData(0, Qt.ItemDataRole.UserRole, str(folder.absolute_path))
+            tree_item.setFlags(tree_item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            tree_item.setCheckState(
+                0,
+                Qt.CheckState.Checked if folder.selected else Qt.CheckState.Unchecked,
+            )
+        del blocker
+
+    def _refresh_source_folder_status_labels(self) -> None:
+        for row in range(self.source_folders_tree.topLevelItemCount()):
+            tree_item = self.source_folders_tree.topLevelItem(row)
+            if tree_item is None:
+                continue
+            folder_key = str(tree_item.data(0, Qt.ItemDataRole.UserRole) or "").lower()
+            folder = next((item for item in self._source_child_folders if self._source_folder_key(item) == folder_key), None)
+            if folder is None:
+                continue
+            tree_item.setText(1, self._source_folder_status_text(folder))
+
+    def _on_source_folder_item_changed(self, tree_item: QTreeWidgetItem, _column: int) -> None:
+        folder_key = str(tree_item.data(0, Qt.ItemDataRole.UserRole) or "").lower()
+        if not folder_key:
+            return
+
+        is_selected = tree_item.checkState(0) == Qt.CheckState.Checked
+        updated_items: list[SourceFolderItem] = []
+        updated_folder: SourceFolderItem | None = None
+        for folder in self._source_child_folders:
+            if self._source_folder_key(folder) == folder_key:
+                updated_folder = replace(folder, selected=is_selected)
+                updated_items.append(updated_folder)
+            else:
+                updated_items.append(folder)
+        self._source_child_folders = tuple(updated_items)
+        if not self._view_model.state.is_busy:
+            self._folder_copy_statuses.pop(folder_key, None)
+        if updated_folder is not None:
+            tree_item.setText(1, self._source_folder_status_text(updated_folder))
+        self._render_state()
+
+    def _select_all_source_folders(self) -> None:
+        self._set_all_source_folder_selection(True)
+
+    def _deselect_all_source_folders(self) -> None:
+        self._set_all_source_folder_selection(False)
+
+    def _set_all_source_folder_selection(self, selected: bool) -> None:
+        blocker = QSignalBlocker(self.source_folders_tree)
+        updated_items: list[SourceFolderItem] = []
+        for folder in self._source_child_folders:
+            if not self._view_model.state.is_busy:
+                self._folder_copy_statuses.pop(self._source_folder_key(folder), None)
+            updated_items.append(replace(folder, selected=selected))
+        self._source_child_folders = tuple(updated_items)
+        for row in range(self.source_folders_tree.topLevelItemCount()):
+            tree_item = self.source_folders_tree.topLevelItem(row)
+            if tree_item is None:
+                continue
+            tree_item.setCheckState(0, Qt.CheckState.Checked if selected else Qt.CheckState.Unchecked)
+        del blocker
+        self._refresh_source_folder_status_labels()
+        self._render_state()
+
+    def _selected_source_folders(self) -> tuple[SourceFolderItem, ...]:
+        return tuple(folder for folder in self._source_child_folders if folder.selected)
+
+    def _prepare_selected_folder_statuses(self, selected_folders: tuple[SourceFolderItem, ...]) -> None:
+        self._folder_copy_statuses = {
+            self._source_folder_key(folder): FolderCopyStatus.PENDING for folder in selected_folders
+        }
+        self._refresh_source_folder_status_labels()
+
+    def _apply_selected_folder_progress(self, event: CopyProgressEvent) -> None:
+        if self._active_operation_kind != "selected-folder-copy" or not event.current_folder:
+            return
+
+        message = event.message.lower()
+        if event.level == MessageLevel.ERROR:
+            status = FolderCopyStatus.FAILED
+        elif "skipped folder" in message:
+            status = FolderCopyStatus.SKIPPED
+        elif "cancelled" in message:
+            status = FolderCopyStatus.CANCELLED
+        elif "completed" in message:
+            status = FolderCopyStatus.COMPLETED
+        else:
+            status = FolderCopyStatus.RUNNING
+
+        for folder in self._source_child_folders:
+            if folder.name == event.current_folder:
+                self._folder_copy_statuses[self._source_folder_key(folder)] = status
+                break
+        self._refresh_source_folder_status_labels()
+
+    def _finalize_selected_folder_statuses(self, result: CopyResult) -> None:
+        if self._active_operation_kind != "selected-folder-copy":
+            return
+        if result.status == JobStatus.CANCELLED:
+            for folder in self._selected_source_folders():
+                folder_key = self._source_folder_key(folder)
+                if self._folder_copy_statuses.get(folder_key) in {None, FolderCopyStatus.PENDING, FolderCopyStatus.RUNNING}:
+                    self._folder_copy_statuses[folder_key] = FolderCopyStatus.CANCELLED
+        self._refresh_source_folder_status_labels()
+
+    def _source_folder_status_text(self, folder: SourceFolderItem) -> str:
+        status = self._folder_copy_statuses.get(self._source_folder_key(folder))
+        if status is not None:
+            return status.value
+        return "Selected" if folder.selected else "Not Selected"
+
+    @staticmethod
+    def _source_folder_key(folder: SourceFolderItem) -> str:
+        return str(folder.absolute_path).lower()
+
+    def _selected_folders_state_text(self) -> str:
+        if not self._latest_validation.source.is_valid:
+            return self._latest_validation.source.message
+        if self._source_child_folder_loading:
+            return "Loading immediate child folders..."
+        if self._source_child_folder_error:
+            return self._source_child_folder_error
+        if not self._source_child_folders:
+            return "No immediate child folders were found in the selected source."
+        return "Choose the child folders you want to copy."
+
+    def _selected_folders_summary_text(self) -> str:
+        total_folders = len(self._source_child_folders)
+        selected_folders = len(self._selected_source_folders())
+        if not total_folders:
+            return "No folders selected."
+
+        status_counts: dict[FolderCopyStatus, int] = {}
+        for status in self._folder_copy_statuses.values():
+            status_counts[status] = status_counts.get(status, 0) + 1
+
+        summary_parts = [f"{selected_folders} of {total_folders} folders selected."]
+        if status_counts.get(FolderCopyStatus.COMPLETED):
+            summary_parts.append(f"{status_counts[FolderCopyStatus.COMPLETED]} completed")
+        if status_counts.get(FolderCopyStatus.FAILED):
+            summary_parts.append(f"{status_counts[FolderCopyStatus.FAILED]} failed")
+        if status_counts.get(FolderCopyStatus.CANCELLED):
+            summary_parts.append(f"{status_counts[FolderCopyStatus.CANCELLED]} cancelled")
+        if status_counts.get(FolderCopyStatus.SKIPPED):
+            summary_parts.append(f"{status_counts[FolderCopyStatus.SKIPPED]} skipped")
+        return " | ".join(summary_parts)
+
     def _select_all_non_duplicates(self) -> None:
         self._results_model.select_all_non_duplicates()
 
@@ -982,6 +1405,7 @@ class MainWindow(QMainWindow):
             self._pending_scan_event = event
             self._append_log(event.message, level=event.level)
         elif isinstance(event, CopyProgressEvent):
+            self._apply_selected_folder_progress(event)
             self._pending_copy_event = event
             self._append_log(event.raw_line or event.message, level=event.level)
         elif isinstance(event, DeleteProgressEvent):
@@ -1002,6 +1426,7 @@ class MainWindow(QMainWindow):
         elif isinstance(payload, CopyResult):
             copied_files = payload.copied_files
             self._view_model.apply_copy_result(payload)
+            self._finalize_selected_folder_statuses(payload)
             if self._active_operation_kind == "selective-copy" and copied_files > 0:
                 self._invalidate_scan_result(force=True)
         elif isinstance(payload, DeleteResult):
@@ -1014,6 +1439,12 @@ class MainWindow(QMainWindow):
         self._pending_copy_event = None
         self._pending_delete_event = None
         self._pending_scan_event = None
+        if self._active_operation_kind == "selected-folder-copy":
+            for folder in self._selected_source_folders():
+                folder_key = self._source_folder_key(folder)
+                if self._folder_copy_statuses.get(folder_key) in {None, FolderCopyStatus.PENDING, FolderCopyStatus.RUNNING}:
+                    self._folder_copy_statuses[folder_key] = FolderCopyStatus.CANCELLED
+            self._refresh_source_folder_status_labels()
         self._append_log(message, level=MessageLevel.WARNING)
         self._view_model.apply_cancelled(message)
         self._flush_pending_ui_updates()
@@ -1024,6 +1455,12 @@ class MainWindow(QMainWindow):
         self._pending_copy_event = None
         self._pending_delete_event = None
         self._pending_scan_event = None
+        if self._active_operation_kind == "selected-folder-copy":
+            for folder in self._selected_source_folders():
+                folder_key = self._source_folder_key(folder)
+                if self._folder_copy_statuses.get(folder_key) in {None, FolderCopyStatus.PENDING, FolderCopyStatus.RUNNING}:
+                    self._folder_copy_statuses[folder_key] = FolderCopyStatus.FAILED
+            self._refresh_source_folder_status_labels()
         self._append_log(message, level=MessageLevel.ERROR)
         status = JobStatus.SCAN_FAILED if self._active_operation_kind == "scan" else JobStatus.FAILED
         self._view_model.apply_failed(status, message)
@@ -1083,8 +1520,18 @@ class MainWindow(QMainWindow):
         self.current_log_label.setText(state.current_log_path)
         self.progress_label.setText(state.progress_message)
         self.progress_summary_label.setText(self._format_progress_summary())
-        self.file_progress_caption_label.setText("Current Path" if self._is_delete_context() else "Current File")
-        self.folder_progress_caption_label.setText("Current Folder")
+        self.file_progress_caption_label.setText(
+            "Current Path"
+            if self._is_delete_context()
+            else "Current Folder File"
+            if self._active_operation_kind == "selected-folder-copy"
+            else "Current File"
+        )
+        self.folder_progress_caption_label.setText(
+            "Current Folder"
+            if self._active_operation_kind != "selected-folder-copy"
+            else "Current Selected Folder"
+        )
         self.current_folder_label.setText(f"Folder: {state.current_folder}")
         self.current_item_label.setText(f"{'Path' if self._is_delete_context() else 'File'}: {state.current_item}")
         self.file_progress_label.setText(self._format_file_progress())
@@ -1107,22 +1554,29 @@ class MainWindow(QMainWindow):
         is_busy = state.is_busy
         is_delete_tab = self._is_delete_tab()
         is_copy_tab = not is_delete_tab
-        is_direct_mode = is_copy_tab and self._selected_operation_mode() == OperationMode.DIRECT_COPY
+        selected_mode = self._selected_operation_mode()
+        is_direct_mode = is_copy_tab and selected_mode == OperationMode.DIRECT_COPY
+        is_selected_folders_mode = is_copy_tab and selected_mode == OperationMode.SELECTED_FOLDERS
+        is_duplicate_mode = is_copy_tab and selected_mode == OperationMode.DUPLICATE_AWARE
         has_scan_results = is_copy_tab and self._scan_result is not None and self._results_model.has_results()
         can_copy_validate = self._latest_validation.can_start and not is_busy
         can_delete_validate = self._latest_delete_validation.can_start and not is_busy
+        selected_folder_count = len(self._selected_source_folders())
+        has_loaded_source_folders = bool(self._source_child_folders)
 
         self.direct_actions_widget.setVisible(is_copy_tab and is_direct_mode)
-        self.duplicate_actions_widget.setVisible(is_copy_tab and not is_direct_mode)
+        self.selected_folder_actions_widget.setVisible(is_copy_tab and is_selected_folders_mode)
+        self.duplicate_actions_widget.setVisible(is_copy_tab and is_duplicate_mode)
         self.delete_actions_widget.setVisible(is_delete_tab)
-        self.summary_card.setVisible(is_copy_tab and not is_direct_mode)
-        self.results_card.setVisible(is_copy_tab and not is_direct_mode)
-        self.detection_mode_label.setVisible(is_copy_tab and not is_direct_mode)
-        self.detection_mode_combo.setVisible(is_copy_tab and not is_direct_mode)
-        self.overwrite_policy_label.setVisible(is_copy_tab and not is_direct_mode)
-        self.overwrite_policy_combo.setVisible(is_copy_tab and not is_direct_mode)
-        self.detection_mode_combo.setEnabled(is_copy_tab and (not is_direct_mode) and not is_busy)
-        self.overwrite_policy_combo.setEnabled(is_copy_tab and (not is_direct_mode) and not is_busy)
+        self.selected_folders_card.setVisible(is_copy_tab and is_selected_folders_mode)
+        self.summary_card.setVisible(is_copy_tab and is_duplicate_mode)
+        self.results_card.setVisible(is_copy_tab and is_duplicate_mode)
+        self.detection_mode_label.setVisible(is_copy_tab and is_duplicate_mode)
+        self.detection_mode_combo.setVisible(is_copy_tab and is_duplicate_mode)
+        self.overwrite_policy_label.setVisible(is_copy_tab and is_duplicate_mode)
+        self.overwrite_policy_combo.setVisible(is_copy_tab and is_duplicate_mode)
+        self.detection_mode_combo.setEnabled(is_copy_tab and is_duplicate_mode and not is_busy)
+        self.overwrite_policy_combo.setEnabled(is_copy_tab and is_duplicate_mode and not is_busy)
         self.parallel_copy_checkbox.setVisible(is_copy_tab and is_direct_mode)
         self.parallel_workers_label.setVisible(is_copy_tab and is_direct_mode)
         self.parallel_workers_spin.setVisible(is_copy_tab and is_direct_mode)
@@ -1149,15 +1603,34 @@ class MainWindow(QMainWindow):
         self.delete_browse_file_button.setEnabled(not is_busy)
 
         self.start_button.setEnabled(is_copy_tab and is_direct_mode and can_copy_validate)
-        self.delete_button.setEnabled(is_delete_tab and can_delete_validate)
-        self.scan_button.setEnabled(is_copy_tab and (not is_direct_mode) and can_copy_validate)
-        self.copy_selected_button.setEnabled(
-            is_copy_tab and (not is_direct_mode) and (not is_busy) and has_scan_results and self._results_model.selected_count() > 0
+        self.copy_selected_folders_button.setEnabled(
+            is_copy_tab
+            and is_selected_folders_mode
+            and not is_busy
+            and self._latest_validation.source.is_valid
+            and self._latest_validation.destination.is_valid
+            and self._latest_validation.destination_exists
+            and selected_folder_count > 0
         )
-        self.select_non_duplicates_button.setEnabled(is_copy_tab and (not is_direct_mode) and has_scan_results and not is_busy)
-        self.deselect_all_button.setEnabled(is_copy_tab and (not is_direct_mode) and has_scan_results and not is_busy)
-        self.filter_combo.setEnabled(is_copy_tab and (not is_direct_mode) and has_scan_results and not is_busy)
+        self.delete_button.setEnabled(is_delete_tab and can_delete_validate)
+        self.scan_button.setEnabled(is_copy_tab and is_duplicate_mode and can_copy_validate)
+        self.copy_selected_button.setEnabled(
+            is_copy_tab and is_duplicate_mode and (not is_busy) and has_scan_results and self._results_model.selected_count() > 0
+        )
+        self.select_all_folders_button.setEnabled(is_copy_tab and is_selected_folders_mode and has_loaded_source_folders and not is_busy)
+        self.deselect_all_folders_button.setEnabled(is_copy_tab and is_selected_folders_mode and has_loaded_source_folders and not is_busy)
+        self.refresh_folders_button.setEnabled(is_copy_tab and is_selected_folders_mode and self._latest_validation.source.is_valid and not is_busy)
+        self.source_folders_tree.setEnabled(is_copy_tab and is_selected_folders_mode and has_loaded_source_folders and not is_busy)
+        self.select_non_duplicates_button.setEnabled(is_copy_tab and is_duplicate_mode and has_scan_results and not is_busy)
+        self.deselect_all_button.setEnabled(is_copy_tab and is_duplicate_mode and has_scan_results and not is_busy)
+        self.filter_combo.setEnabled(is_copy_tab and is_duplicate_mode and has_scan_results and not is_busy)
         self.cancel_button.setEnabled(is_busy and self._worker is not None)
+        self.selected_folders_state_label.setVisible(
+            self._source_child_folder_loading or not self._source_child_folders or self._source_child_folder_error is not None
+        )
+        self.source_folders_tree.setVisible(bool(self._source_child_folders))
+        self.selected_folders_state_label.setText(self._selected_folders_state_text())
+        self.selected_folders_summary_label.setText(self._selected_folders_summary_text())
 
     def _set_mode(self, mode: OperationMode) -> None:
         index = self.operation_mode_combo.findData(mode)
@@ -1286,15 +1759,24 @@ class MainWindow(QMainWindow):
         item_label, folder_label = self._progress_terms()
         file_counts = self._format_count_pair(state.processed_files, state.total_files, item_label)
         folder_counts = self._format_count_pair(state.processed_folders, state.total_folders, folder_label)
-        bytes_text = (
-            f"{self._format_bytes(state.bytes_processed)} / {self._format_bytes(state.bytes_total)}"
-            if state.bytes_total is not None
-            else self._format_bytes(state.bytes_processed)
-        )
+        if self._active_operation_kind == "selected-folder-copy" and state.bytes_total is None and state.bytes_processed == 0:
+            bytes_text = "Robocopy-managed"
+        else:
+            bytes_text = (
+                f"{self._format_bytes(state.bytes_processed)} / {self._format_bytes(state.bytes_total)}"
+                if state.bytes_total is not None
+                else self._format_bytes(state.bytes_processed)
+            )
         return f"{percent} | {file_counts} | {folder_counts} | {bytes_text}"
 
     def _format_file_progress(self) -> str:
         state = self._view_model.state
+        if self._active_operation_kind == "selected-folder-copy":
+            if state.file_percent is not None:
+                return f"{state.file_percent}%"
+            if state.current_item != "No file activity yet.":
+                return state.current_item
+            return "Waiting for robocopy file output."
         if state.item_bytes_total is not None:
             percent = f"{state.file_percent}%" if state.file_percent is not None else "Working..."
             return (
@@ -1305,6 +1787,12 @@ class MainWindow(QMainWindow):
 
     def _format_folder_progress(self) -> str:
         state = self._view_model.state
+        if self._active_operation_kind == "selected-folder-copy":
+            if state.folder_percent is not None:
+                return f"{state.folder_percent}%"
+            if state.current_folder != "No folder activity yet.":
+                return state.current_folder
+            return "Waiting for the next selected folder."
         if state.folder_bytes_total is not None:
             percent = f"{state.folder_percent}%" if state.folder_percent is not None else "Working..."
             return (
@@ -1324,6 +1812,8 @@ class MainWindow(QMainWindow):
     def _progress_terms(self) -> tuple[str, str]:
         if self._is_delete_context():
             return ("items", "folders")
+        if self._active_operation_kind == "selected-folder-copy" or self._selected_operation_mode() == OperationMode.SELECTED_FOLDERS:
+            return ("folders", "completed folders")
         return ("files", "folder groups")
 
     @staticmethod

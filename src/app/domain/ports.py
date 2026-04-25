@@ -18,6 +18,8 @@ from .models import (
     FolderDetails,
     ScanProgressEvent,
     ScanResult,
+    SelectedFolderCopyPlan,
+    SourceFolderItem,
 )
 
 EventCallback = Callable[[CopyProgressEvent], None]
@@ -71,6 +73,17 @@ class FolderInspectionService(Protocol):
         """Return aggregate details for an existing folder tree."""
 
 
+class SourceFolderDiscoveryService(Protocol):
+    """Infrastructure contract for enumerating immediate child folders."""
+
+    def load_child_folders(
+        self,
+        root: Path,
+        is_cancelled: CancellationCheck | None = None,
+    ) -> tuple[SourceFolderItem, ...]:
+        """Return the immediate child folders for the selected source root."""
+
+
 class DeleteExecutionEngine(Protocol):
     """Execution engine contract used by delete job use cases."""
 
@@ -112,3 +125,17 @@ class SelectiveCopyExecutor(Protocol):
         is_cancelled: CancellationCheck,
     ) -> CopyResult:
         """Copy planned files while streaming progress events."""
+
+
+class SelectedFolderCopyExecutor(Protocol):
+    """Infrastructure contract for robocopy-based selected-folder sessions."""
+
+    def execute(
+        self,
+        job_id: str,
+        plan: SelectedFolderCopyPlan,
+        log_file: Path,
+        on_event: EventCallback,
+        is_cancelled: CancellationCheck,
+    ) -> CopyResult:
+        """Copy the selected source folders while streaming progress events."""
