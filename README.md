@@ -272,3 +272,8 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - hash caching and incremental rescans
 - sync, backup, and conflict-resolution workflows
 - plugin-driven operation modules
+
+## Build it on Windows from the repo root with:
+.\venv\Scripts\Activate.ps1
+python -m pip install --upgrade pyinstaller
+pyinstaller --noconfirm --clean --distpath deploy run.spec
