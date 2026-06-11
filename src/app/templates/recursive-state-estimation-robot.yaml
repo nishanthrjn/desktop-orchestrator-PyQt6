@@ -1,0 +1,92 @@
+project:
+  name: recursive-state-estimation-robot
+  description: Recursive state estimation project for robot tracking
+  version: 1
+
+options:
+  overwrite_existing_files: false
+  create_git_repo: false
+  open_in_vscode: false
+
+structure:
+  - type: file
+    path: README.md
+    content: |
+      # Recursive State Estimation Robot
+
+      Project for implementing Kalman filters.
+  - type: file
+    path: requirements.txt
+    content: |
+      numpy
+      pandas
+      matplotlib
+      scipy
+      pytest
+      jupyter
+  - type: folder
+    path: data/observations
+  - type: file
+    path: data/observations/polar0011_slower_0.csv
+  - type: folder
+    path: data/ground_truth
+  - type: file
+    path: data/ground_truth/tracker0011_slower_0.csv
+  - type: folder
+    path: notebooks
+  - type: file
+    path: notebooks/01_classic_kalman_filter.ipynb
+  - type: file
+    path: notebooks/02_extended_kalman_filter.ipynb
+  - type: file
+    path: notebooks/03_iterated_extended_kalman_filter.ipynb
+  - type: file
+    path: notebooks/04_unscented_kalman_filter.ipynb
+  - type: file
+    path: notebooks/05_ensemble_kalman_filter.ipynb
+  - type: file
+    path: notebooks/06_particle_filter.ipynb
+  - type: file
+    path: notebooks/07_filter_comparison.ipynb
+  - type: folder
+    path: src
+  - type: file
+    path: src/data_loader.py
+  - type: file
+    path: src/geometry.py
+  - type: file
+    path: src/noise.py
+  - type: file
+    path: src/metrics.py
+  - type: file
+    path: src/plots.py
+  - type: file
+    path: src/angles.py
+  - type: file
+    path: src/kf.py
+  - type: file
+    path: src/ekf.py
+  - type: file
+    path: src/iekf.py
+  - type: file
+    path: src/ukf.py
+  - type: file
+    path: src/enkf.py
+  - type: file
+    path: src/particle_filter.py
+  - type: folder
+    path: results/figures
+  - type: folder
+    path: results/metrics
+  - type: folder
+    path: results/trajectories
+  - type: folder
+    path: tests
+  - type: file
+    path: tests/test_geometry.py
+  - type: file
+    path: tests/test_angles.py
+  - type: file
+    path: tests/test_metrics.py
+  - type: file
+    path: tests/test_filters_smoke.py

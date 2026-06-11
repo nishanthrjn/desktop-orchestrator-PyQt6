@@ -1,0 +1,62 @@
+project:
+  name: python-research-project
+  description: General Python research project scaffold
+  version: 1
+
+options:
+  overwrite_existing_files: false
+  create_git_repo: false
+  open_in_vscode: false
+
+structure:
+  - type: file
+    path: README.md
+    content: |
+      # Python Research Project
+
+      Research notes, experiments, and reproducible analysis.
+  - type: file
+    path: requirements.txt
+    content: |
+      numpy
+      pandas
+      matplotlib
+      scipy
+      pytest
+      jupyter
+  - type: file
+    path: .gitignore
+    content: |
+      .venv/
+      __pycache__/
+      .pytest_cache/
+      outputs/
+      *.pyc
+  - type: folder
+    path: data/raw
+  - type: folder
+    path: data/processed
+  - type: folder
+    path: notebooks
+  - type: file
+    path: notebooks/01_exploration.ipynb
+  - type: folder
+    path: src
+  - type: file
+    path: src/__init__.py
+  - type: file
+    path: src/data.py
+  - type: file
+    path: src/features.py
+  - type: file
+    path: src/model.py
+  - type: file
+    path: src/plots.py
+  - type: folder
+    path: tests
+  - type: file
+    path: tests/test_smoke.py
+  - type: folder
+    path: outputs/figures
+  - type: folder
+    path: outputs/tables

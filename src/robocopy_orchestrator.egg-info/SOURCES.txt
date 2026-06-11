@@ -2,6 +2,8 @@ README.md
 pyproject.toml
 src/app/main.py
 src/app/application/services/active_operation_registry.py
+src/app/application/services/project_structure_parser.py
+src/app/application/services/project_structure_validator.py
 src/app/application/use_cases/build_copy_plan.py
 src/app/application/use_cases/cancel_active_operation.py
 src/app/application/use_cases/cancel_copy_job.py
@@ -19,6 +21,7 @@ src/app/domain/enums.py
 src/app/domain/errors.py
 src/app/domain/models.py
 src/app/domain/ports.py
+src/app/domain/project_structure_models.py
 src/app/infrastructure/duplicates/candidate_index.py
 src/app/infrastructure/duplicates/scanner.py
 src/app/infrastructure/filesystem/adaptive_copy_engine.py
@@ -30,6 +33,7 @@ src/app/infrastructure/filesystem/selective_copy_service.py
 src/app/infrastructure/hashing/content_hasher.py
 src/app/infrastructure/logging/log_paths.py
 src/app/infrastructure/logging/operation_log_writer.py
+src/app/infrastructure/project_structure/service.py
 src/app/infrastructure/robocopy/command_builder.py
 src/app/infrastructure/robocopy/executor.py
 src/app/infrastructure/robocopy/output_parser.py
@@ -37,12 +41,17 @@ src/app/presentation/models/duplicate_results_filter_model.py
 src/app/presentation/models/duplicate_results_table_model.py
 src/app/presentation/styles/theme.py
 src/app/presentation/viewmodels/main_window_view_model.py
+src/app/presentation/widgets/project_structure_generator_widget.py
 src/app/presentation/windows/main_window.py
 src/app/presentation/workers/copy_worker.py
 src/app/presentation/workers/delete_worker.py
 src/app/presentation/workers/duplicate_scan_worker.py
 src/app/presentation/workers/folder_details_worker.py
+src/app/presentation/workers/project_structure_worker.py
 src/app/presentation/workers/selective_copy_worker.py
+src/app/templates/__init__.py
+src/app/templates/python-research-project.yaml
+src/app/templates/recursive-state-estimation-robot.yaml
 src/robocopy_orchestrator.egg-info/PKG-INFO
 src/robocopy_orchestrator.egg-info/SOURCES.txt
 src/robocopy_orchestrator.egg-info/dependency_links.txt
@@ -56,9 +65,11 @@ tests/test_delete_validation.py
 tests/test_duplicate_candidate_index.py
 tests/test_duplicate_scan.py
 tests/test_folder_inspector.py
+tests/test_local_filesystem.py
 tests/test_output_parser.py
 tests/test_parallel_copy_engine.py
 tests/test_parallel_delete_engine.py
+tests/test_project_structure_generator.py
 tests/test_selective_copy_service.py
 tests/test_start_copy_job.py
 tests/test_start_delete_job.py

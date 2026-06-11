@@ -83,6 +83,7 @@ class MainWindow(QMainWindow):
         scan_for_duplicates: ScanForDuplicatesUseCase,
         execute_selective_copy: ExecuteSelectiveCopyUseCase,
         cancel_active_operation: CancelActiveOperationUseCase,
+        project_structure_generator: QWidget | None,
         logger: logging.Logger,
     ) -> None:
         super().__init__()
@@ -94,6 +95,8 @@ class MainWindow(QMainWindow):
         self._scan_for_duplicates = scan_for_duplicates
         self._execute_selective_copy = execute_selective_copy
         self._cancel_active_operation_use_case = cancel_active_operation
+        self._project_structure_generator = project_structure_generator
+        self._project_structure_busy = False
         self._logger = logger
         self._view_model = MainWindowViewModel()
         self._latest_validation = self._validator.execute("", "")
@@ -198,6 +201,11 @@ class MainWindow(QMainWindow):
         delete_tab_layout.setSpacing(0)
         self.workflow_tabs.addTab(self.copy_tab, "Copy")
         self.workflow_tabs.addTab(self.delete_tab, "Delete")
+        if self._project_structure_generator is not None:
+            self.project_structure_tab = self._project_structure_generator
+            self.workflow_tabs.addTab(self.project_structure_tab, "Project Structure Generator")
+        else:
+            self.project_structure_tab = None
         root_layout.addWidget(self.workflow_tabs)
 
         config_card = QFrame()
@@ -347,9 +355,9 @@ class MainWindow(QMainWindow):
         delete_layout.setColumnStretch(3, 1)
         delete_tab_layout.addWidget(delete_card)
 
-        status_card = QFrame()
-        status_card.setObjectName("card")
-        status_layout = QGridLayout(status_card)
+        self.status_card = QFrame()
+        self.status_card.setObjectName("card")
+        status_layout = QGridLayout(self.status_card)
         status_layout.setContentsMargins(20, 18, 20, 18)
         status_layout.setHorizontalSpacing(14)
         status_layout.setVerticalSpacing(8)
@@ -375,7 +383,7 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(self.status_message_label, 1, 0, 1, 2)
         status_layout.addWidget(log_label, 2, 0)
         status_layout.addWidget(self.current_log_label, 3, 0, 1, 2)
-        root_layout.addWidget(status_card)
+        root_layout.addWidget(self.status_card)
 
         self.summary_card = QFrame()
         self.summary_card.setObjectName("card")
@@ -407,9 +415,9 @@ class MainWindow(QMainWindow):
             self.summary_labels[key] = value_label
         root_layout.addWidget(self.summary_card)
 
-        progress_card = QFrame()
-        progress_card.setObjectName("card")
-        progress_layout = QVBoxLayout(progress_card)
+        self.progress_card = QFrame()
+        self.progress_card.setObjectName("card")
+        progress_layout = QVBoxLayout(self.progress_card)
         progress_layout.setContentsMargins(20, 18, 20, 18)
         progress_layout.setSpacing(10)
 
@@ -486,11 +494,11 @@ class MainWindow(QMainWindow):
         progress_layout.addWidget(self.progress_label)
         progress_layout.addWidget(self.progress_summary_label)
         progress_layout.addWidget(self.progress_details_widget)
-        root_layout.addWidget(progress_card)
+        root_layout.addWidget(self.progress_card)
 
-        actions_card = QFrame()
-        actions_card.setObjectName("card")
-        actions_layout = QHBoxLayout(actions_card)
+        self.actions_card = QFrame()
+        self.actions_card.setObjectName("card")
+        actions_layout = QHBoxLayout(self.actions_card)
         actions_layout.setContentsMargins(18, 14, 18, 14)
         actions_layout.setSpacing(12)
 
@@ -544,7 +552,7 @@ class MainWindow(QMainWindow):
         actions_layout.addStretch(1)
         actions_layout.addWidget(self.cancel_button)
         actions_layout.addWidget(self.log_toggle_button)
-        root_layout.addWidget(actions_card)
+        root_layout.addWidget(self.actions_card)
 
         self.results_card = QFrame()
         self.results_card.setObjectName("card")
@@ -640,6 +648,8 @@ class MainWindow(QMainWindow):
         self.log_toggle_button.toggled.connect(self._toggle_log_panel)
         self.progress_details_toggle_button.toggled.connect(self._toggle_progress_details)
         self._results_model.selection_changed.connect(self._render_state)
+        if self._project_structure_generator is not None and hasattr(self._project_structure_generator, "busy_changed"):
+            self._project_structure_generator.busy_changed.connect(self._on_project_structure_busy_changed)
 
     def _browse_source(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "Select Source Folder", self.source_input.text() or "")
@@ -678,6 +688,10 @@ class MainWindow(QMainWindow):
         self._render_state()
 
     def _on_workflow_tab_changed(self) -> None:
+        self._render_state()
+
+    def _on_project_structure_busy_changed(self, is_busy: bool) -> None:
+        self._project_structure_busy = is_busy
         self._render_state()
 
     def _on_detection_mode_changed(self) -> None:
@@ -873,7 +887,7 @@ class MainWindow(QMainWindow):
         QMetaObject.invokeMethod(self._worker, "request_cancel", Qt.ConnectionType.QueuedConnection)
 
     def _toggle_log_panel(self, visible: bool) -> None:
-        self.log_panel.setVisible(visible)
+        self.log_panel.setVisible(visible and not self._is_project_structure_tab())
         self.log_toggle_button.setText("Hide Logs" if visible else "Show Logs")
 
     def _toggle_progress_details(self, visible: bool) -> None:
@@ -1106,12 +1120,17 @@ class MainWindow(QMainWindow):
 
         is_busy = state.is_busy
         is_delete_tab = self._is_delete_tab()
-        is_copy_tab = not is_delete_tab
+        is_copy_tab = self._is_copy_tab()
+        is_project_structure_tab = self._is_project_structure_tab()
         is_direct_mode = is_copy_tab and self._selected_operation_mode() == OperationMode.DIRECT_COPY
         has_scan_results = is_copy_tab and self._scan_result is not None and self._results_model.has_results()
         can_copy_validate = self._latest_validation.can_start and not is_busy
         can_delete_validate = self._latest_delete_validation.can_start and not is_busy
 
+        self.status_card.setVisible(not is_project_structure_tab)
+        self.progress_card.setVisible(not is_project_structure_tab)
+        self.actions_card.setVisible(not is_project_structure_tab)
+        self.log_panel.setVisible((not is_project_structure_tab) and self.log_toggle_button.isChecked())
         self.direct_actions_widget.setVisible(is_copy_tab and is_direct_mode)
         self.duplicate_actions_widget.setVisible(is_copy_tab and not is_direct_mode)
         self.delete_actions_widget.setVisible(is_delete_tab)
@@ -1158,6 +1177,7 @@ class MainWindow(QMainWindow):
         self.deselect_all_button.setEnabled(is_copy_tab and (not is_direct_mode) and has_scan_results and not is_busy)
         self.filter_combo.setEnabled(is_copy_tab and (not is_direct_mode) and has_scan_results and not is_busy)
         self.cancel_button.setEnabled(is_busy and self._worker is not None)
+        self._update_workflow_tab_enabled_state(is_busy)
 
     def _set_mode(self, mode: OperationMode) -> None:
         index = self.operation_mode_combo.findData(mode)
@@ -1229,6 +1249,27 @@ class MainWindow(QMainWindow):
 
     def _is_delete_tab(self) -> bool:
         return self.workflow_tabs.currentWidget() is self.delete_tab
+
+    def _is_copy_tab(self) -> bool:
+        return self.workflow_tabs.currentWidget() is self.copy_tab
+
+    def _is_project_structure_tab(self) -> bool:
+        return (
+            self.project_structure_tab is not None
+            and self.workflow_tabs.currentWidget() is self.project_structure_tab
+        )
+
+    def _update_workflow_tab_enabled_state(self, is_file_operation_busy: bool) -> None:
+        copy_index = self.workflow_tabs.indexOf(self.copy_tab)
+        delete_index = self.workflow_tabs.indexOf(self.delete_tab)
+        if copy_index >= 0:
+            self.workflow_tabs.setTabEnabled(copy_index, not self._project_structure_busy)
+        if delete_index >= 0:
+            self.workflow_tabs.setTabEnabled(delete_index, not self._project_structure_busy)
+        if self.project_structure_tab is not None:
+            project_index = self.workflow_tabs.indexOf(self.project_structure_tab)
+            if project_index >= 0:
+                self.workflow_tabs.setTabEnabled(project_index, not is_file_operation_busy)
 
     def _is_delete_context(self) -> bool:
         return self._is_delete_tab() or self._active_operation_kind == "delete"

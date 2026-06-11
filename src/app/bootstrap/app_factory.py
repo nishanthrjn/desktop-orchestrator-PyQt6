@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from importlib.resources import files
 from pathlib import Path
 
 from PyQt6.QtWidgets import QApplication
 
 from app.application.services.active_operation_registry import ActiveOperationRegistry
+from app.application.services.project_structure_parser import ProjectStructureParser
+from app.application.services.project_structure_validator import ProjectStructureValidator
 from app.application.use_cases.build_copy_plan import BuildCopyPlanUseCase
 from app.application.use_cases.cancel_active_operation import CancelActiveOperationUseCase
 from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
@@ -26,10 +29,12 @@ from app.infrastructure.filesystem.selective_copy_service import BufferedSelecti
 from app.infrastructure.hashing.content_hasher import ContentHasher
 from app.infrastructure.logging.log_paths import LogPathStrategy
 from app.infrastructure.logging.operation_log_writer import OperationLogWriter
+from app.infrastructure.project_structure.service import ProjectStructureService
 from app.infrastructure.robocopy.command_builder import RobocopyCommandBuilder
 from app.infrastructure.robocopy.executor import RobocopyExecutor
 from app.infrastructure.robocopy.output_parser import RobocopyOutputParser
 from app.presentation.styles.theme import apply_dark_theme
+from app.presentation.widgets.project_structure_generator_widget import ProjectStructureGeneratorWidget
 from app.presentation.windows.main_window import MainWindow
 
 from .logging_config import configure_logging
@@ -99,6 +104,13 @@ def build_application() -> tuple[QApplication, MainWindow]:
         logger=logger,
     )
     cancel_active_operation = CancelActiveOperationUseCase(active_operations=active_operations, logger=logger)
+    project_structure_generator = ProjectStructureGeneratorWidget(
+        parser=ProjectStructureParser(),
+        validator=ProjectStructureValidator(),
+        service=ProjectStructureService(logger),
+        templates_directory=Path(str(files("app.templates"))),
+        logger=logger,
+    )
 
     window = MainWindow(
         validator=validator,
@@ -109,6 +121,7 @@ def build_application() -> tuple[QApplication, MainWindow]:
         scan_for_duplicates=scan_for_duplicates,
         execute_selective_copy=execute_selective_copy,
         cancel_active_operation=cancel_active_operation,
+        project_structure_generator=project_structure_generator,
         logger=logger,
     )
     return qt_app, window

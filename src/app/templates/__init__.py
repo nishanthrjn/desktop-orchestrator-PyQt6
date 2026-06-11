@@ -1,0 +1,1 @@
+"""Bundled project structure templates."""

@@ -5,10 +5,12 @@ Summary: Windows-first PyQt6 desktop application for reliable large-folder copy 
 Requires-Python: >=3.10
 Description-Content-Type: text/markdown
 Requires-Dist: PyQt6<7,>=6.7
+Requires-Dist: PyYAML<7,>=6.0
 
 # Robocopy Orchestrator
 
 Robocopy Orchestrator is a Windows-first PyQt6 desktop application for reliable folder copy operations. It now supports both fast whole-folder robocopy jobs and a duplicate-aware review workflow for selectively copying only approved non-duplicate files.
+It also includes a Project Structure Generator for creating folder and file scaffolds from safe YAML templates.
 
 ## Highlights
 
@@ -21,6 +23,38 @@ Robocopy Orchestrator is a Windows-first PyQt6 desktop application for reliable 
 - The codebase remains separated into Presentation, Application, Domain, and Infrastructure layers.
 
 ## Operation Modes
+
+### Project Structure Generator
+
+The Project Structure Generator creates a new project root at:
+
+```text
+selected_target_directory / project.name
+```
+
+Use the **Project Structure Generator** tab to choose a target directory, select a `.yaml` or `.yml` template, validate it, preview the resulting tree, and create the structure. Bundled samples are available from the template selector, including `recursive-state-estimation-robot.yaml` and `python-research-project.yaml`.
+
+Templates use this shape:
+
+```yaml
+project:
+  name: example-project
+  description: Example scaffold
+  version: 1
+
+options:
+  overwrite_existing_files: false
+
+structure:
+  - type: folder
+    path: src
+  - type: file
+    path: README.md
+    content: |
+      # Example Project
+```
+
+The generator validates paths before preview and before creation. Paths must be relative, cannot contain `..`, cannot be absolute, and cannot contain Windows-invalid characters. Existing files are skipped unless `overwrite_existing_files` is `true`.
 
 ### Direct Copy
 
@@ -89,6 +123,8 @@ src/
       app_factory.py
       logging_config.py
     presentation/
+      widgets/
+        project_structure_generator_widget.py
       models/
         duplicate_results_filter_model.py
         duplicate_results_table_model.py
@@ -101,10 +137,13 @@ src/
       workers/
         copy_worker.py
         duplicate_scan_worker.py
+        project_structure_worker.py
         selective_copy_worker.py
     application/
       services/
         active_operation_registry.py
+        project_structure_parser.py
+        project_structure_validator.py
       use_cases/
         build_copy_plan.py
         cancel_active_operation.py
@@ -118,6 +157,8 @@ src/
       models.py
       ports.py
     infrastructure/
+      project_structure/
+        service.py
       duplicates/
         candidate_index.py
         scanner.py
@@ -133,6 +174,9 @@ src/
         command_builder.py
         executor.py
         output_parser.py
+    templates/
+      recursive-state-estimation-robot.yaml
+      python-research-project.yaml
 tests/
   test_build_copy_plan.py
   test_command_builder.py
@@ -143,6 +187,7 @@ tests/
   test_selective_copy_service.py
   test_start_copy_job.py
   test_validation.py
+  test_project_structure_generator.py
 ```
 
 ## Setup and Run
