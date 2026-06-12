@@ -265,3 +265,9 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - hash caching and incremental rescans
 - sync, backup, and conflict-resolution workflows
 - plugin-driven operation modules
+
+# Install PyMuPDF
+pip install ".[pdf2md-marker]"   # installs marker-pdf
+
+# Install OCR support (now fixed with Pillow>=11):
+pip install ".[pdf2md-ocr]"
