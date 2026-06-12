@@ -33,7 +33,12 @@ from app.infrastructure.project_structure.service import ProjectStructureService
 from app.infrastructure.robocopy.command_builder import RobocopyCommandBuilder
 from app.infrastructure.robocopy.executor import RobocopyExecutor
 from app.infrastructure.robocopy.output_parser import RobocopyOutputParser
+from app.application.use_cases.convert_pdfs import ConvertPdfsUseCase
+from app.application.use_cases.merge_markdowns import MergeMarkdownsUseCase
+from app.infrastructure.pdf2md.converter import PdfConverter
+from app.infrastructure.pdf2md.merger import MarkdownMerger
 from app.presentation.styles.theme import apply_dark_theme
+from app.presentation.widgets.pdf2md_widget import Pdf2MdWidget
 from app.presentation.widgets.project_structure_generator_widget import ProjectStructureGeneratorWidget
 from app.presentation.windows.main_window import MainWindow
 
@@ -112,6 +117,16 @@ def build_application() -> tuple[QApplication, MainWindow]:
         logger=logger,
     )
 
+    pdf_merger = MarkdownMerger(logger=logger)
+    pdf_converter = PdfConverter(merger=pdf_merger, logger=logger)
+    convert_pdfs_use_case = ConvertPdfsUseCase(converter=pdf_converter, logger=logger)
+    merge_markdowns_use_case = MergeMarkdownsUseCase(merger=pdf_merger, logger=logger)
+    pdf2md_widget = Pdf2MdWidget(
+        convert_use_case=convert_pdfs_use_case,
+        merge_use_case=merge_markdowns_use_case,
+        logger=logger,
+    )
+
     window = MainWindow(
         validator=validator,
         delete_validator=delete_validator,
@@ -122,6 +137,7 @@ def build_application() -> tuple[QApplication, MainWindow]:
         execute_selective_copy=execute_selective_copy,
         cancel_active_operation=cancel_active_operation,
         project_structure_generator=project_structure_generator,
+        pdf2md_widget=pdf2md_widget,
         logger=logger,
     )
     return qt_app, window

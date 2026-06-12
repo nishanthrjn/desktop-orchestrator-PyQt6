@@ -13,8 +13,28 @@ dependencies = [
   "PyYAML>=6.0,<7",
 ]
 
+[project.optional-dependencies]
+pdf2md = [
+  "typer>=0.12,<1",
+  "pymupdf>=1.23,<2",
+]
+pdf2md-ocr = [
+  "typer>=0.12,<1",
+  "pymupdf>=1.23,<2",
+  "pytesseract>=0.3",
+  "Pillow>=10",
+]
+pdf2md-marker = [
+  "typer>=0.12,<1",
+  "marker-pdf>=0.2",
+]
+cli = [
+  "typer>=0.12,<1",
+]
+
 [project.scripts]
 robocopy-orchestrator = "app.main:main"
+pdf2md = "app.pdf2md_cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}

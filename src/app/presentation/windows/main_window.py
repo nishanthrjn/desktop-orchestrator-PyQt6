@@ -85,6 +85,7 @@ class MainWindow(QMainWindow):
         cancel_active_operation: CancelActiveOperationUseCase,
         project_structure_generator: QWidget | None,
         logger: logging.Logger,
+        pdf2md_widget: QWidget | None = None,
     ) -> None:
         super().__init__()
         self._validator = validator
@@ -96,6 +97,7 @@ class MainWindow(QMainWindow):
         self._execute_selective_copy = execute_selective_copy
         self._cancel_active_operation_use_case = cancel_active_operation
         self._project_structure_generator = project_structure_generator
+        self._pdf2md_widget = pdf2md_widget
         self._project_structure_busy = False
         self._logger = logger
         self._view_model = MainWindowViewModel()
@@ -206,6 +208,11 @@ class MainWindow(QMainWindow):
             self.workflow_tabs.addTab(self.project_structure_tab, "Project Structure Generator")
         else:
             self.project_structure_tab = None
+        if self._pdf2md_widget is not None:
+            self.pdf2md_tab = self._pdf2md_widget
+            self.workflow_tabs.addTab(self.pdf2md_tab, "PDF to Markdown")
+        else:
+            self.pdf2md_tab = None
         root_layout.addWidget(self.workflow_tabs)
 
         config_card = QFrame()
@@ -650,6 +657,8 @@ class MainWindow(QMainWindow):
         self._results_model.selection_changed.connect(self._render_state)
         if self._project_structure_generator is not None and hasattr(self._project_structure_generator, "busy_changed"):
             self._project_structure_generator.busy_changed.connect(self._on_project_structure_busy_changed)
+        if self._pdf2md_widget is not None and hasattr(self._pdf2md_widget, "busy_changed"):
+            self._pdf2md_widget.busy_changed.connect(self._on_project_structure_busy_changed)
 
     def _browse_source(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "Select Source Folder", self.source_input.text() or "")
@@ -1122,15 +1131,17 @@ class MainWindow(QMainWindow):
         is_delete_tab = self._is_delete_tab()
         is_copy_tab = self._is_copy_tab()
         is_project_structure_tab = self._is_project_structure_tab()
+        is_pdf2md_tab = self._is_pdf2md_tab()
         is_direct_mode = is_copy_tab and self._selected_operation_mode() == OperationMode.DIRECT_COPY
         has_scan_results = is_copy_tab and self._scan_result is not None and self._results_model.has_results()
         can_copy_validate = self._latest_validation.can_start and not is_busy
         can_delete_validate = self._latest_delete_validation.can_start and not is_busy
 
-        self.status_card.setVisible(not is_project_structure_tab)
-        self.progress_card.setVisible(not is_project_structure_tab)
-        self.actions_card.setVisible(not is_project_structure_tab)
-        self.log_panel.setVisible((not is_project_structure_tab) and self.log_toggle_button.isChecked())
+        hide_shared = is_project_structure_tab or is_pdf2md_tab
+        self.status_card.setVisible(not hide_shared)
+        self.progress_card.setVisible(not hide_shared)
+        self.actions_card.setVisible(not hide_shared)
+        self.log_panel.setVisible((not hide_shared) and self.log_toggle_button.isChecked())
         self.direct_actions_widget.setVisible(is_copy_tab and is_direct_mode)
         self.duplicate_actions_widget.setVisible(is_copy_tab and not is_direct_mode)
         self.delete_actions_widget.setVisible(is_delete_tab)
@@ -1257,6 +1268,12 @@ class MainWindow(QMainWindow):
         return (
             self.project_structure_tab is not None
             and self.workflow_tabs.currentWidget() is self.project_structure_tab
+        )
+
+    def _is_pdf2md_tab(self) -> bool:
+        return (
+            self.pdf2md_tab is not None
+            and self.workflow_tabs.currentWidget() is self.pdf2md_tab
         )
 
     def _update_workflow_tab_enabled_state(self, is_file_operation_busy: bool) -> None:
