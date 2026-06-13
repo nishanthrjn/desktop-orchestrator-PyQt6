@@ -22,7 +22,7 @@ pdf2md-ocr = [
   "typer>=0.12,<1",
   "pymupdf>=1.23,<2",
   "pytesseract>=0.3",
-  "Pillow>=10",
+  "Pillow>=11",
 ]
 pdf2md-marker = [
   "typer>=0.12,<1",

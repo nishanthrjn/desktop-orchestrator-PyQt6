@@ -15,6 +15,7 @@ class ImageAsset:
     source_path: Path
     relative_output_path: str
     alt_text: str = ""
+    image_bytes: bytes = b""
 
 
 @dataclass(frozen=True, slots=True)

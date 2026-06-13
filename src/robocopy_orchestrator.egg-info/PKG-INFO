@@ -6,6 +6,19 @@ Requires-Python: >=3.10
 Description-Content-Type: text/markdown
 Requires-Dist: PyQt6<7,>=6.7
 Requires-Dist: PyYAML<7,>=6.0
+Provides-Extra: pdf2md
+Requires-Dist: typer<1,>=0.12; extra == "pdf2md"
+Requires-Dist: pymupdf<2,>=1.23; extra == "pdf2md"
+Provides-Extra: pdf2md-ocr
+Requires-Dist: typer<1,>=0.12; extra == "pdf2md-ocr"
+Requires-Dist: pymupdf<2,>=1.23; extra == "pdf2md-ocr"
+Requires-Dist: pytesseract>=0.3; extra == "pdf2md-ocr"
+Requires-Dist: Pillow>=11; extra == "pdf2md-ocr"
+Provides-Extra: pdf2md-marker
+Requires-Dist: typer<1,>=0.12; extra == "pdf2md-marker"
+Requires-Dist: marker-pdf>=0.2; extra == "pdf2md-marker"
+Provides-Extra: cli
+Requires-Dist: typer<1,>=0.12; extra == "cli"
 
 # Robocopy Orchestrator
 
@@ -274,3 +287,9 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - hash caching and incremental rescans
 - sync, backup, and conflict-resolution workflows
 - plugin-driven operation modules
+
+# Install PyMuPDF
+pip install ".[pdf2md-marker]"   # installs marker-pdf
+
+# Install OCR support (now fixed with Pillow>=11):
+pip install ".[pdf2md-ocr]"

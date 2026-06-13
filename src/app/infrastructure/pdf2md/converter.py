@@ -230,38 +230,20 @@ def _save_assets(
     pdf_path: Path,
     config: Pdf2MdConfig,
 ) -> None:
-    """Write image assets extracted by the extractor to `assets_dir`."""
+    """Write image assets to `assets_dir` using bytes captured during extraction."""
     if not doc.images:
         return
-
-    import fitz  # type: ignore[import-not-found]
-
-    try:
-        fitz_doc = fitz.open(str(pdf_path))
-    except Exception:
-        return
-
     assets_dir.mkdir(parents=True, exist_ok=True)
-    xref_index = 0
     for asset in doc.images:
+        if not asset.image_bytes:
+            continue
         dest = assets_dir / Path(asset.relative_output_path).name
         if dest.exists():
-            xref_index += 1
             continue
         try:
-            xref = fitz_doc.get_page_images(xref_index // max(1, len(doc.images)))[0][0]
-            pix = fitz.Pixmap(fitz_doc, xref)
-            if pix.n > 4:
-                pix = fitz.Pixmap(fitz.csRGB, pix)
-            pix.save(str(dest))
-        except Exception:
-            pass
-        xref_index += 1
-
-    try:
-        fitz_doc.close()
-    except Exception:
-        pass
+            dest.write_bytes(asset.image_bytes)
+        except Exception as exc:
+            _logger.warning("Could not write asset %s: %s", dest.name, exc)
 
 
 def _write_atomic(dest: Path, content: str) -> None:

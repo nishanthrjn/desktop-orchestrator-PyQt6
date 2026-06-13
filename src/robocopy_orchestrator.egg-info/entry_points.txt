@@ -1,2 +1,3 @@
 [console_scripts]
+pdf2md = app.pdf2md_cli:main
 robocopy-orchestrator = app.main:main
