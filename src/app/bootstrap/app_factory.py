@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import QApplication
 from app.application.services.active_operation_registry import ActiveOperationRegistry
 from app.application.services.project_structure_parser import ProjectStructureParser
 from app.application.services.project_structure_validator import ProjectStructureValidator
+from app.application.services.pdf_export_file_naming import OutputPathPlanner
+from app.application.services.pdf_export_service import PdfExportService
 from app.application.use_cases.build_copy_plan import BuildCopyPlanUseCase
 from app.application.use_cases.cancel_active_operation import CancelActiveOperationUseCase
 from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
@@ -19,6 +21,8 @@ from app.application.use_cases.start_copy_job import StartCopyJobUseCase
 from app.application.use_cases.start_delete_job import StartDeleteJobUseCase
 from app.application.use_cases.validate_delete_target import ValidateDeleteTargetUseCase
 from app.application.use_cases.validate_paths import ValidatePathsUseCase
+from app.application.use_cases.export_pdf_pages import ExportPdfPagesUseCase
+from app.application.use_cases.validate_pdf_export_files import ValidatePdfExportFilesUseCase
 from app.infrastructure.duplicates.scanner import DuplicateScanner
 from app.infrastructure.filesystem.adaptive_copy_engine import AdaptiveCopyEngine
 from app.infrastructure.filesystem.folder_inspector import FolderInspector
@@ -37,8 +41,12 @@ from app.application.use_cases.convert_pdfs import ConvertPdfsUseCase
 from app.application.use_cases.merge_markdowns import MergeMarkdownsUseCase
 from app.infrastructure.pdf2md.converter import PdfConverter
 from app.infrastructure.pdf2md.merger import MarkdownMerger
+from app.infrastructure.pdf_export.page_image_writer import AtomicPngWriter
+from app.infrastructure.pdf_export.pdfium_renderer import PdfiumPageRenderer
+from app.infrastructure.pdf_export.report_exporter import JsonPdfConversionReportExporter
 from app.presentation.styles.theme import apply_dark_theme
 from app.presentation.widgets.pdf2md_widget import Pdf2MdWidget
+from app.presentation.widgets.pdf_page_image_exporter_widget import PdfPageImageExporterWidget
 from app.presentation.widgets.project_structure_generator_widget import ProjectStructureGeneratorWidget
 from app.presentation.windows.main_window import MainWindow
 
@@ -127,6 +135,29 @@ def build_application() -> tuple[QApplication, MainWindow]:
         logger=logger,
     )
 
+    pdf_export_renderer = PdfiumPageRenderer()
+    pdf_export_output_planner = OutputPathPlanner()
+    pdf_export_service = PdfExportService(
+        renderer=pdf_export_renderer,
+        writer=AtomicPngWriter(),
+        output_planner=pdf_export_output_planner,
+        log_writer=operation_log_writer,
+        logger=logger,
+    )
+    pdf_export_widget = PdfPageImageExporterWidget(
+        validate_use_case=ValidatePdfExportFilesUseCase(pdf_export_renderer),
+        export_use_case=ExportPdfPagesUseCase(
+            service=pdf_export_service,
+            active_operations=active_operations,
+            log_paths=log_paths,
+            logger=logger,
+        ),
+        cancel_active_operation=cancel_active_operation,
+        output_planner=pdf_export_output_planner,
+        report_exporter=JsonPdfConversionReportExporter(),
+        logger=logger,
+    )
+
     window = MainWindow(
         validator=validator,
         delete_validator=delete_validator,
@@ -138,6 +169,7 @@ def build_application() -> tuple[QApplication, MainWindow]:
         cancel_active_operation=cancel_active_operation,
         project_structure_generator=project_structure_generator,
         pdf2md_widget=pdf2md_widget,
+        pdf_export_widget=pdf_export_widget,
         logger=logger,
     )
     return qt_app, window

@@ -1,12 +1,17 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs
+
+
+pdfium_binaries = collect_dynamic_libs('pypdfium2_raw')
+pdfium_datas = collect_data_files('pypdfium2_raw', includes=['version.json'])
 
 a = Analysis(
     ['run.py'],
     pathex=[],
-    binaries=[],
-    datas=[],
-    hiddenimports=[],
+    binaries=pdfium_binaries,
+    datas=pdfium_datas,
+    hiddenimports=['pypdfium2', 'pypdfium2_raw'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

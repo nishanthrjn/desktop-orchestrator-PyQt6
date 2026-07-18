@@ -21,3 +21,15 @@ class DuplicateScanError(DomainError):
 
 class OperationCancelledError(DomainError):
     """Raised when a background operation is cancelled by the user."""
+
+
+class OperationBusyError(DomainError):
+    """Raised when another exclusive long-running operation is active."""
+
+
+class PdfExportError(DomainError):
+    """Raised when a PDF page image export cannot proceed safely."""
+
+
+class PdfValidationError(PdfExportError):
+    """Raised when a selected file is not a supported, readable PDF."""

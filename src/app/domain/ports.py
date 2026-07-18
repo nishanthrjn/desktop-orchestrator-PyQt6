@@ -19,6 +19,11 @@ from .models import (
     ScanProgressEvent,
     ScanResult,
 )
+from .pdf_export_models import (
+    BatchConversionResult,
+    PdfDocumentInfo,
+    RenderedPage,
+)
 
 EventCallback = Callable[[CopyProgressEvent], None]
 DeleteEventCallback = Callable[[DeleteProgressEvent], None]
@@ -112,3 +117,47 @@ class SelectiveCopyExecutor(Protocol):
         is_cancelled: CancellationCheck,
     ) -> CopyResult:
         """Copy planned files while streaming progress events."""
+
+
+class PdfDocumentSession(Protocol):
+    """One open PDF document owned by the conversion thread."""
+
+    @property
+    def page_count(self) -> int:
+        """Return the exact current document page count."""
+
+    def render_page(self, zero_based_page_index: int, dpi: int) -> RenderedPage:
+        """Render one complete page while honoring PDF rotation metadata."""
+
+    def close(self) -> None:
+        """Release the document and all native resources."""
+
+    def __enter__(self) -> PdfDocumentSession:
+        """Enter the deterministic document lifetime."""
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        """Close the document."""
+
+
+class PdfPageRenderer(Protocol):
+    """PDF-library abstraction used by validation and conversion."""
+
+    def get_document_info(self, pdf_path: Path) -> PdfDocumentInfo:
+        """Validate and inspect a PDF without retaining a file handle."""
+
+    def open_document(self, pdf_path: Path) -> PdfDocumentSession:
+        """Open a PDF for incremental page rendering."""
+
+
+class PageImageWriter(Protocol):
+    """Persist a rendered page as a verified PNG."""
+
+    def write_png(self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool) -> int:
+        """Atomically write and verify a PNG, returning its byte size."""
+
+
+class PdfConversionReportExporter(Protocol):
+    """Persist a batch result in a user-shareable format."""
+
+    def export_json(self, result: BatchConversionResult, destination: Path) -> Path:
+        """Write a UTF-8 JSON report atomically."""

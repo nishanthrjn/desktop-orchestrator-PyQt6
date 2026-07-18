@@ -67,3 +67,45 @@ class OverwritePolicy(str, Enum):
 class CopyPlanAction(str, Enum):
     COPY = "Copy"
     SKIP = "Skip"
+
+
+class PdfExportOverwritePolicy(str, Enum):
+    """Existing-output behavior for PDF page image export."""
+
+    ASK = "Ask before overwriting"
+    OVERWRITE = "Overwrite existing files"
+    SKIP = "Skip existing files"
+    UNIQUE_FOLDER = "Create a new uniquely named output folder"
+
+
+class PdfPageStatus(str, Enum):
+    """Terminal status for one expected PDF page."""
+
+    SUCCESS = "Success"
+    SKIPPED = "Skipped"
+    FAILED = "Failed"
+    CANCELLED = "Cancelled"
+
+
+class PdfFileStatus(str, Enum):
+    """Validation and conversion status for one selected PDF."""
+
+    VALIDATING = "Validating"
+    READY = "Ready"
+    INVALID = "Invalid"
+    CONVERTING = "Converting"
+    COMPLETED = "Completed"
+    COMPLETED_WITH_SKIPPED_PAGES = "Completed with skipped pages"
+    COMPLETED_WITH_FAILED_PAGES = "Completed with failed pages"
+    CANCELLED = "Cancelled"
+    FAILED = "Failed"
+
+
+class PdfBatchStatus(str, Enum):
+    """Terminal status for a PDF export batch."""
+
+    COMPLETED_SUCCESSFULLY = "Completed successfully"
+    COMPLETED_WITH_WARNINGS = "Completed with warnings"
+    COMPLETED_WITH_FAILED_PAGES = "Completed with failed pages"
+    CANCELLED = "Cancelled"
+    FAILED_COMPLETELY = "Failed completely"

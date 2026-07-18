@@ -10,10 +10,65 @@ It also includes a Project Structure Generator for creating folder and file scaf
 - Exact duplicates are defined by matching file content, not filename or modified time.
 - Duplicate detection uses staged verification: candidate filtering, partial fingerprinting, then full hashing only when needed.
 - Selective copy uses a buffered Python copy service with cancellation, logging, and overwrite policy support.
+- PDF Page Image Exporter converts every page of multiple local PDFs to verified PNG files with a page-level report.
 - The UI stays responsive with dedicated worker objects and `QThread` orchestration.
 - The codebase remains separated into Presentation, Application, Domain, and Infrastructure layers.
 
 ## Operation Modes
+
+### PDF Page Image Exporter
+
+The **PDF Page Image Exporter** tab converts every page of one or more PDFs
+into a separate PNG image. Documents are processed locally and are never
+uploaded.
+
+1. Add PDF files with **Add PDFs** or drag them into the drop area.
+2. Choose an existing writable destination folder. The native directory picker
+   can create a new folder.
+3. Select 150, 200, or 300 DPI. The default is 200 DPI.
+4. Select an overwrite policy and click **Convert**.
+5. Review per-file/page status and export the final UTF-8 JSON report.
+
+The default output layout is:
+
+```text
+SelectedDestination/
+  PdfFileName/
+    PdfFileName_page_001.png
+    PdfFileName_page_002.png
+```
+
+Same-named source PDFs receive deterministic `_2`, `_3`, and later folders.
+Each output folder also records source ownership so a later run cannot mix
+pages from a different same-named PDF.
+
+Overwrite policies:
+
+- **Ask before overwriting** asks once for all collisions detected before the run.
+- **Overwrite existing files** replaces only expected page outputs for the same source folder.
+- **Skip existing files** records existing outputs as skipped, never successful.
+- **Create a new uniquely named output folder** never reuses an existing output folder.
+
+Every expected page receives exactly one success, skipped, failed, or cancelled
+record. A PDF is successful only when the page ledger is continuous, every page
+was generated successfully, and every new PNG exists, is non-empty, and decodes
+successfully.
+
+PDF rendering uses `pypdfium2`/PDFium and PNG writing/verification uses Pillow.
+The standard PDFium build does not require Adobe Acrobat, Office, browser
+automation, network access, or document uploads. PDFium is not thread-safe, so
+the exporter intentionally processes one document and page at a time on one
+background worker thread.
+
+Troubleshooting:
+
+- Password-protected, unsupported-encryption, corrupt, and non-PDF files are
+  rejected during validation with a user-facing message.
+- A page whose calculated bitmap exceeds the safety limit is recorded as failed
+  before the allocation is attempted.
+- Disk-full, permission, rendering, encoding, and output-verification failures
+  are recorded against the affected page and do not silently become successes.
+- Cancellation keeps completed PNGs and records every unprocessed page as cancelled.
 
 ### Project Structure Generator
 
@@ -239,6 +294,7 @@ python -m unittest discover -s tests -v
 - Direct copy job logs: `logs/jobs/copy-YYYYMMDD-HHMMSS-<id>.log`
 - Duplicate scan job logs: `logs/jobs/scan-YYYYMMDD-HHMMSS-<id>.log`
 - Selective copy job logs: `logs/jobs/selective-copy-YYYYMMDD-HHMMSS-<id>.log`
+- PDF page export logs: `logs/jobs/pdf-export-YYYYMMDD-HHMMSS-<id>.log`
 
 The UI surfaces the active operation log path while work is in progress so support and troubleshooting stay simple.
 
@@ -247,6 +303,7 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - Direct copy cancellation stops the running robocopy process.
 - Duplicate scan cancellation stops the staged scan loop.
 - Selective copy cancellation stops the buffered Python copy loop.
+- PDF page export cancellation stops before the next page, after safely completing the current render/write.
 - Cancellation does not roll back files already copied before the stop request was processed.
 
 ## Known Limitations
@@ -256,6 +313,8 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - Symbolic links and junctions are skipped during duplicate-aware scanning.
 - Duplicate-aware copying is intentionally selective and reviewed; it does not try to mirror full trees.
 - A runtime environment must have `PyQt6` installed to launch the desktop UI.
+- PDFium rendering is deliberately sequential because PDFium calls are not thread-safe.
+- Pages above the exporter bitmap safety limit are reported as failed rather than risking uncontrolled memory allocation.
 
 ## Future Extension Points
 
@@ -266,8 +325,19 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - sync, backup, and conflict-resolution workflows
 - plugin-driven operation modules
 
-# Install PyMuPDF
-pip install ".[pdf2md-marker]"   # installs marker-pdf
+## Optional PDF-to-Markdown Dependencies
 
-# Install OCR support (now fixed with Pillow>=11):
-pip install ".[pdf2md-ocr]"
+The page image exporter is installed with the core project dependencies.
+Optional PDF-to-Markdown engines can be installed separately:
+
+```powershell
+python -m pip install ".[pdf2md]"
+python -m pip install ".[pdf2md-marker]"
+python -m pip install ".[pdf2md-ocr]"
+```
+
+`pypdfium2` itself is BSD-3-Clause/Apache-2.0 licensed. Binary distributions
+must also include the PDFium and bundled third-party dependency notices shipped
+with the selected wheel. PyMuPDF, used only by the optional PDF-to-Markdown
+feature, is offered under AGPL or commercial terms; distributors should review
+the applicable license for their packaging model.

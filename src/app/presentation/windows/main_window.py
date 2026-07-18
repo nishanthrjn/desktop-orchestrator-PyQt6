@@ -86,6 +86,7 @@ class MainWindow(QMainWindow):
         project_structure_generator: QWidget | None,
         logger: logging.Logger,
         pdf2md_widget: QWidget | None = None,
+        pdf_export_widget: QWidget | None = None,
     ) -> None:
         super().__init__()
         self._validator = validator
@@ -98,7 +99,8 @@ class MainWindow(QMainWindow):
         self._cancel_active_operation_use_case = cancel_active_operation
         self._project_structure_generator = project_structure_generator
         self._pdf2md_widget = pdf2md_widget
-        self._project_structure_busy = False
+        self._pdf_export_widget = pdf_export_widget
+        self._busy_embedded_widgets: set[QWidget] = set()
         self._logger = logger
         self._view_model = MainWindowViewModel()
         self._latest_validation = self._validator.execute("", "")
@@ -213,6 +215,11 @@ class MainWindow(QMainWindow):
             self.workflow_tabs.addTab(self.pdf2md_tab, "PDF to Markdown")
         else:
             self.pdf2md_tab = None
+        if self._pdf_export_widget is not None:
+            self.pdf_export_tab = self._pdf_export_widget
+            self.workflow_tabs.addTab(self.pdf_export_tab, "PDF Page Image Exporter")
+        else:
+            self.pdf_export_tab = None
         root_layout.addWidget(self.workflow_tabs)
 
         config_card = QFrame()
@@ -655,10 +662,15 @@ class MainWindow(QMainWindow):
         self.log_toggle_button.toggled.connect(self._toggle_log_panel)
         self.progress_details_toggle_button.toggled.connect(self._toggle_progress_details)
         self._results_model.selection_changed.connect(self._render_state)
-        if self._project_structure_generator is not None and hasattr(self._project_structure_generator, "busy_changed"):
-            self._project_structure_generator.busy_changed.connect(self._on_project_structure_busy_changed)
-        if self._pdf2md_widget is not None and hasattr(self._pdf2md_widget, "busy_changed"):
-            self._pdf2md_widget.busy_changed.connect(self._on_project_structure_busy_changed)
+        for widget in (
+            self._project_structure_generator,
+            self._pdf2md_widget,
+            self._pdf_export_widget,
+        ):
+            if widget is not None and hasattr(widget, "busy_changed"):
+                widget.busy_changed.connect(
+                    lambda is_busy, source=widget: self._on_embedded_module_busy_changed(source, is_busy)
+                )
 
     def _browse_source(self) -> None:
         directory = QFileDialog.getExistingDirectory(self, "Select Source Folder", self.source_input.text() or "")
@@ -699,8 +711,11 @@ class MainWindow(QMainWindow):
     def _on_workflow_tab_changed(self) -> None:
         self._render_state()
 
-    def _on_project_structure_busy_changed(self, is_busy: bool) -> None:
-        self._project_structure_busy = is_busy
+    def _on_embedded_module_busy_changed(self, widget: QWidget, is_busy: bool) -> None:
+        if is_busy:
+            self._busy_embedded_widgets.add(widget)
+        else:
+            self._busy_embedded_widgets.discard(widget)
         self._render_state()
 
     def _on_detection_mode_changed(self) -> None:
@@ -896,7 +911,7 @@ class MainWindow(QMainWindow):
         QMetaObject.invokeMethod(self._worker, "request_cancel", Qt.ConnectionType.QueuedConnection)
 
     def _toggle_log_panel(self, visible: bool) -> None:
-        self.log_panel.setVisible(visible and not self._is_project_structure_tab())
+        self.log_panel.setVisible(visible and not self._is_embedded_module_tab())
         self.log_toggle_button.setText("Hide Logs" if visible else "Show Logs")
 
     def _toggle_progress_details(self, visible: bool) -> None:
@@ -1132,12 +1147,13 @@ class MainWindow(QMainWindow):
         is_copy_tab = self._is_copy_tab()
         is_project_structure_tab = self._is_project_structure_tab()
         is_pdf2md_tab = self._is_pdf2md_tab()
+        is_pdf_export_tab = self._is_pdf_export_tab()
         is_direct_mode = is_copy_tab and self._selected_operation_mode() == OperationMode.DIRECT_COPY
         has_scan_results = is_copy_tab and self._scan_result is not None and self._results_model.has_results()
         can_copy_validate = self._latest_validation.can_start and not is_busy
         can_delete_validate = self._latest_delete_validation.can_start and not is_busy
 
-        hide_shared = is_project_structure_tab or is_pdf2md_tab
+        hide_shared = is_project_structure_tab or is_pdf2md_tab or is_pdf_export_tab
         self.status_card.setVisible(not hide_shared)
         self.progress_card.setVisible(not hide_shared)
         self.actions_card.setVisible(not hide_shared)
@@ -1276,17 +1292,32 @@ class MainWindow(QMainWindow):
             and self.workflow_tabs.currentWidget() is self.pdf2md_tab
         )
 
+    def _is_pdf_export_tab(self) -> bool:
+        return (
+            self.pdf_export_tab is not None
+            and self.workflow_tabs.currentWidget() is self.pdf_export_tab
+        )
+
+    def _is_embedded_module_tab(self) -> bool:
+        return self._is_project_structure_tab() or self._is_pdf2md_tab() or self._is_pdf_export_tab()
+
     def _update_workflow_tab_enabled_state(self, is_file_operation_busy: bool) -> None:
         copy_index = self.workflow_tabs.indexOf(self.copy_tab)
         delete_index = self.workflow_tabs.indexOf(self.delete_tab)
+        embedded_busy = bool(self._busy_embedded_widgets)
         if copy_index >= 0:
-            self.workflow_tabs.setTabEnabled(copy_index, not self._project_structure_busy)
+            self.workflow_tabs.setTabEnabled(copy_index, not embedded_busy)
         if delete_index >= 0:
-            self.workflow_tabs.setTabEnabled(delete_index, not self._project_structure_busy)
-        if self.project_structure_tab is not None:
-            project_index = self.workflow_tabs.indexOf(self.project_structure_tab)
-            if project_index >= 0:
-                self.workflow_tabs.setTabEnabled(project_index, not is_file_operation_busy)
+            self.workflow_tabs.setTabEnabled(delete_index, not embedded_busy)
+        for widget in (self.project_structure_tab, self.pdf2md_tab, self.pdf_export_tab):
+            if widget is None:
+                continue
+            index = self.workflow_tabs.indexOf(widget)
+            if index >= 0:
+                enabled = not is_file_operation_busy and (
+                    not embedded_busy or widget in self._busy_embedded_widgets
+                )
+                self.workflow_tabs.setTabEnabled(index, enabled)
 
     def _is_delete_context(self) -> bool:
         return self._is_delete_tab() or self._active_operation_kind == "delete"
@@ -1544,6 +1575,31 @@ class MainWindow(QMainWindow):
             )
             if choice == QMessageBox.StandardButton.Yes:
                 self._cancel_active_operation()
+            event.ignore()
+            return
+        if self._busy_embedded_widgets:
+            active_widget = next(iter(self._busy_embedded_widgets))
+            can_cancel = hasattr(active_widget, "request_cancel")
+            text = (
+                "A module operation is still running. Request cancellation and keep the "
+                "window open until it stops?"
+                if can_cancel
+                else "A module operation is still running. Keep the window open until it finishes?"
+            )
+            buttons = (
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                if can_cancel
+                else QMessageBox.StandardButton.Ok
+            )
+            choice = QMessageBox.question(
+                self,
+                "Operation Still Running",
+                text,
+                buttons,
+                QMessageBox.StandardButton.Yes if can_cancel else QMessageBox.StandardButton.Ok,
+            )
+            if can_cancel and choice == QMessageBox.StandardButton.Yes:
+                active_widget.request_cancel()
             event.ignore()
             return
         super().closeEvent(event)

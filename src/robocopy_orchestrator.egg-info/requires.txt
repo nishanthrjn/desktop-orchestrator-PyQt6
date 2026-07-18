@@ -1,5 +1,7 @@
 PyQt6<7,>=6.7
 PyYAML<7,>=6.0
+pypdfium2<6,>=5.12
+Pillow<13,>=11
 
 [cli]
 typer<1,>=0.12
@@ -16,4 +18,3 @@ marker-pdf>=0.2
 typer<1,>=0.12
 pymupdf<2,>=1.23
 pytesseract>=0.3
-Pillow>=11

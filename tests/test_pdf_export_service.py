@@ -1,0 +1,286 @@
+from __future__ import annotations
+
+import logging
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
+from app.application.services.pdf_export_file_naming import OutputPathPlanner
+from app.application.services.pdf_export_service import PdfExportService
+from app.domain.enums import (
+    PdfBatchStatus,
+    PdfExportOverwritePolicy,
+    PdfFileStatus,
+    PdfPageStatus,
+)
+from app.domain.pdf_export_models import PdfConversionRequest, PdfDocumentInfo, RenderedPage
+from app.infrastructure.filesystem.local_filesystem import LocalFileSystem
+from app.infrastructure.logging.operation_log_writer import OperationLogWriter
+
+
+class FakePayload:
+    def __init__(self) -> None:
+        self.closed = False
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakeSession:
+    def __init__(self, page_count: int, failing_pages: set[int] | None = None) -> None:
+        self._page_count = page_count
+        self.failing_pages = failing_pages or set()
+        self.payloads: list[FakePayload] = []
+        self.closed = False
+
+    @property
+    def page_count(self) -> int:
+        return self._page_count
+
+    def render_page(self, zero_based_page_index: int, dpi: int) -> RenderedPage:
+        page_number = zero_based_page_index + 1
+        if page_number in self.failing_pages:
+            raise RuntimeError(f"render failed on {page_number}")
+        payload = FakePayload()
+        self.payloads.append(payload)
+        return RenderedPage(page_number, 100, 100, payload)
+
+    def close(self) -> None:
+        self.closed = True
+
+    def __enter__(self) -> FakeSession:
+        return self
+
+    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
+        self.close()
+
+
+class FakeRenderer:
+    def __init__(self, page_count: int, failing_pages: set[int] | None = None) -> None:
+        self.session = FakeSession(page_count, failing_pages)
+
+    def open_document(self, path: Path) -> FakeSession:
+        return self.session
+
+
+class ContinueAfterFailureRenderer:
+    def __init__(self) -> None:
+        self.good_session = FakeSession(1)
+
+    def open_document(self, path: Path) -> FakeSession:
+        if path.name == "bad.pdf":
+            raise RuntimeError("corrupted after validation")
+        return self.good_session
+
+
+class FakeWriter:
+    def write_png(self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool) -> int:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        if destination.exists() and not overwrite:
+            raise FileExistsError(str(destination))
+        destination.write_bytes(b"fake-png")
+        return destination.stat().st_size
+
+
+class VanishingWriter(FakeWriter):
+    def write_png(self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool) -> int:
+        size = super().write_png(rendered_page, destination, overwrite=overwrite)
+        destination.unlink()
+        return size
+
+
+class PdfExportServiceTests(unittest.TestCase):
+    def _run(
+        self,
+        root: Path,
+        *,
+        page_count: int = 3,
+        failing_pages: set[int] | None = None,
+        policy: PdfExportOverwritePolicy = PdfExportOverwritePolicy.SKIP,
+        cancel_after_checks: int | None = None,
+        writer: object | None = None,
+        validated_page_count: int | None = None,
+        delete_source_after_validation: bool = False,
+    ):
+        source = root / "source.pdf"
+        source.write_bytes(b"%PDF-fake")
+        stat = source.stat()
+        info = PdfDocumentInfo(
+            source,
+            validated_page_count if validated_page_count is not None else page_count,
+            stat.st_size,
+            stat.st_mtime_ns,
+        )
+        if delete_source_after_validation:
+            source.unlink()
+        request = PdfConversionRequest(
+            sources=(info,),
+            destination=root / "out",
+            dpi=200,
+            selected_overwrite_policy=policy,
+            effective_overwrite_policy=(
+                PdfExportOverwritePolicy.SKIP
+                if policy == PdfExportOverwritePolicy.ASK
+                else policy
+            ),
+        )
+        request.destination.mkdir(exist_ok=True)
+        renderer = FakeRenderer(page_count, failing_pages)
+        service = PdfExportService(
+            renderer=renderer,
+            writer=writer or FakeWriter(),
+            output_planner=OutputPathPlanner(),
+            log_writer=OperationLogWriter(LocalFileSystem()),
+            logger=logging.getLogger("test.pdf-export"),
+        )
+        checks = 0
+
+        def is_cancelled() -> bool:
+            nonlocal checks
+            checks += 1
+            return cancel_after_checks is not None and checks > cancel_after_checks
+
+        result = service.convert(
+            request,
+            job_id="test1234",
+            log_file=root / "job.log",
+            on_event=lambda event: None,
+            is_cancelled=is_cancelled,
+        )
+        return result, renderer
+
+    def test_full_success_requires_continuous_page_ledger_and_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result, renderer = self._run(Path(directory))
+            pdf = result.pdf_results[0]
+            self.assertEqual(result.status, PdfBatchStatus.COMPLETED_SUCCESSFULLY)
+            self.assertTrue(pdf.is_fully_successful)
+            self.assertEqual([page.page_number for page in pdf.page_results], [1, 2, 3])
+            self.assertTrue(all(page.output_path and page.output_path.stat().st_size > 0 for page in pdf.page_results))
+            self.assertTrue(renderer.session.closed)
+            self.assertTrue(all(payload.closed for payload in renderer.session.payloads))
+
+    def test_page_failure_is_never_reported_as_success(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self._run(Path(directory), failing_pages={2})
+            pdf = result.pdf_results[0]
+            self.assertEqual(result.status, PdfBatchStatus.COMPLETED_WITH_FAILED_PAGES)
+            self.assertEqual(pdf.status, PdfFileStatus.COMPLETED_WITH_FAILED_PAGES)
+            self.assertEqual(pdf.failed_pages, 1)
+            self.assertFalse(pdf.is_fully_successful)
+            self.assertEqual(pdf.page_results[1].status, PdfPageStatus.FAILED)
+
+    def test_skip_policy_records_existing_page_as_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "out" / "source"
+            output.mkdir(parents=True)
+            (output / "source_page_001.png").write_bytes(b"existing")
+            result, _ = self._run(root, policy=PdfExportOverwritePolicy.SKIP)
+            pdf = result.pdf_results[0]
+            self.assertEqual(pdf.status, PdfFileStatus.COMPLETED_WITH_SKIPPED_PAGES)
+            self.assertEqual(pdf.skipped_pages, 1)
+            self.assertFalse(pdf.is_fully_successful)
+
+    def test_cancellation_records_every_unprocessed_page(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self._run(Path(directory), page_count=4, cancel_after_checks=2)
+            pdf = result.pdf_results[0]
+            self.assertEqual(result.status, PdfBatchStatus.CANCELLED)
+            self.assertEqual(pdf.status, PdfFileStatus.CANCELLED)
+            self.assertEqual(len(pdf.page_results), 4)
+            self.assertTrue(pdf.has_complete_page_ledger)
+            self.assertGreater(pdf.cancelled_pages, 0)
+
+    def test_missing_output_is_caught_by_pdf_reconciliation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self._run(Path(directory), page_count=1, writer=VanishingWriter())
+            pdf = result.pdf_results[0]
+            self.assertEqual(pdf.status, PdfFileStatus.COMPLETED_WITH_FAILED_PAGES)
+            self.assertEqual(pdf.failed_pages, 1)
+            self.assertEqual(pdf.page_results[0].error_type, "OSError")
+            self.assertFalse(pdf.is_fully_successful)
+
+    def test_overwrite_policy_replaces_expected_existing_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "out" / "source"
+            output.mkdir(parents=True)
+            existing = output / "source_page_001.png"
+            existing.write_bytes(b"old")
+            result, _ = self._run(
+                root,
+                page_count=1,
+                policy=PdfExportOverwritePolicy.OVERWRITE,
+            )
+            self.assertEqual(result.status, PdfBatchStatus.COMPLETED_SUCCESSFULLY)
+            self.assertEqual(existing.read_bytes(), b"fake-png")
+
+    def test_source_deleted_after_selection_fails_every_expected_page(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self._run(
+                Path(directory),
+                page_count=3,
+                delete_source_after_validation=True,
+            )
+            pdf = result.pdf_results[0]
+            self.assertEqual(pdf.status, PdfFileStatus.FAILED)
+            self.assertEqual(pdf.failed_pages, 3)
+            self.assertTrue(pdf.has_complete_page_ledger)
+
+    def test_conversion_time_page_count_is_authoritative(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self._run(
+                Path(directory),
+                page_count=4,
+                validated_page_count=2,
+            )
+            pdf = result.pdf_results[0]
+            self.assertEqual(pdf.validated_page_count, 2)
+            self.assertEqual(pdf.declared_page_count, 4)
+            self.assertEqual(len(pdf.page_results), 4)
+            self.assertTrue(pdf.is_fully_successful)
+
+    def test_one_pdf_open_failure_does_not_stop_the_batch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "out"
+            output.mkdir()
+            infos: list[PdfDocumentInfo] = []
+            for filename in ("bad.pdf", "good.pdf"):
+                path = root / filename
+                path.write_bytes(b"%PDF-fake")
+                stat = path.stat()
+                infos.append(PdfDocumentInfo(path, 1, stat.st_size, stat.st_mtime_ns))
+            service = PdfExportService(
+                renderer=ContinueAfterFailureRenderer(),
+                writer=FakeWriter(),
+                output_planner=OutputPathPlanner(),
+                log_writer=OperationLogWriter(LocalFileSystem()),
+                logger=logging.getLogger("test.pdf-export-continue"),
+            )
+            result = service.convert(
+                PdfConversionRequest(
+                    sources=tuple(infos),
+                    destination=output,
+                    dpi=200,
+                    selected_overwrite_policy=PdfExportOverwritePolicy.SKIP,
+                    effective_overwrite_policy=PdfExportOverwritePolicy.SKIP,
+                ),
+                job_id="continue",
+                log_file=root / "continue.log",
+                on_event=lambda event: None,
+                is_cancelled=lambda: False,
+            )
+
+            self.assertEqual(len(result.pdf_results), 2)
+            self.assertEqual(result.pdf_results[0].status, PdfFileStatus.FAILED)
+            self.assertTrue(result.pdf_results[1].is_fully_successful)
+            self.assertEqual(result.status, PdfBatchStatus.COMPLETED_WITH_FAILED_PAGES)
+
+
+if __name__ == "__main__":
+    unittest.main()

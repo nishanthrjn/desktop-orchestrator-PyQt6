@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from uuid import uuid4
 
-from app.domain.errors import CopyExecutionError
+from app.domain.errors import OperationBusyError
 
 
 class CancellationToken:
@@ -35,7 +35,7 @@ class ActiveOperationRegistry:
     def activate(self, cancel_callback: Callable[[], bool]) -> str:
         with self._lock:
             if self._cancel_callback is not None:
-                raise CopyExecutionError("Another file operation is already running.")
+                raise OperationBusyError("Another operation is already running.")
             operation_id = uuid4().hex
             self._active_operation_id = operation_id
             self._cancel_callback = cancel_callback
