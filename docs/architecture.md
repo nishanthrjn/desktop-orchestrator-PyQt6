@@ -10,6 +10,8 @@
 - `main_window_view_model.py` keeps status and progress rendering consistent across direct copy, scan, and selective copy.
 - `pdf_page_image_exporter_widget.py` owns exporter interaction and delegates file-table state to `pdf_export_table_model.py`.
 - `pdf_export_worker.py` moves PDF validation and conversion off the Qt main thread.
+- `pdf_intelligence_widget.py`, its table model, and `pdf_intelligence_worker.py`
+  provide responsive analyze-only and extraction workflows with page previews.
 
 ### Application
 
@@ -23,6 +25,12 @@
 - `export_pdf_pages.py` validates batch settings and owns exporter cancellation registration.
 - `pdf_export_service.py` performs sequential page orchestration and strict reconciliation.
 - `pdf_export_file_naming.py` owns Windows-safe names, folder ownership, and collision planning.
+- `pdf_intelligence_classifier.py` owns configurable pure classification rules.
+- `pdf_intelligence_service.py` orchestrates analysis, extraction, reconciliation,
+  progress, cancellation, and batch reporting.
+- `pdf_intelligence_output_planner.py` allocates source-owned package folders.
+- `page_ledger.py` supplies exact-one-record-per-page reconciliation shared by
+  the page image exporter and PDF Intelligence analyzer.
 
 ### Domain
 
@@ -30,6 +38,8 @@
 - `models.py` defines typed scan results, duplicate matches, file entries, copy selections, copy plans, and progress/result models.
 - `ports.py` defines the seams between application orchestration and infrastructure services.
 - `pdf_export_models.py` defines PDF metadata, requests, progress, page results, per-PDF results, and batch reports.
+- `pdf_intelligence_models.py` defines page/document classifications, analysis
+  records, extraction requests, chunk provenance, progress phases, and results.
 
 ### Infrastructure
 
@@ -42,6 +52,14 @@
 - `pdf_export/pdfium_renderer.py` isolates pypdfium2/PDFium and native resource lifetimes.
 - `pdf_export/page_image_writer.py` atomically writes and decodes each PNG before success is recorded.
 - `pdf_export/report_exporter.py` atomically writes UTF-8 JSON reports.
+- `pdf_intelligence/pymupdf_analyzer.py` performs page-scoped text, geometry,
+  image-coverage, rotation, and metadata analysis through lazy-loaded PyMuPDF.
+- `pdf_intelligence/package_writer.py` incrementally writes Markdown, images,
+  real CSV tables, JSONL chunks, metadata, visual archives, original copies,
+  logs, and reports.
+- `pdf_intelligence/ocr.py` detects and invokes optional local Tesseract OCR.
+- `filesystem/atomic_file_writer.py` provides common atomic UTF-8, JSON, JSONL,
+  bytes, and verified-copy persistence.
 
 ## Runtime Flows
 
@@ -81,6 +99,29 @@
 8. Reconciliation requires exactly one terminal page record for every page number from 1 through the declared count. Missing, duplicate, failed, skipped, or cancelled pages prevent full success.
 9. `JsonPdfConversionReportExporter` serializes the complete batch, PDF, and page ledger when requested.
 
+### PDF Intelligence Extraction
+
+1. `PdfIntelligenceWidget` discovers or accepts dropped PDFs and reuses PDFium
+   content validation to obtain selection-time page counts.
+2. `PdfIntelligenceWorker` calls `RunPdfIntelligenceUseCase` on a dedicated
+   `QThread`.
+3. The use case validates the request and registers a cooperative cancellation
+   token with `ActiveOperationRegistry`.
+4. `PyMuPdfAnalyzer` opens one document and analyzes every page independently,
+   including text/word/block counts, image coverage, dimensions, and rotation.
+5. Configurable pure rules classify each page. Document classification is
+   derived exclusively from the reconciled page ledger.
+6. Analyze-only returns the in-memory ledger without creating package output.
+   Up to 64 unchanged analyses are cached by canonical path, size, timestamp,
+   SHA-256, and classification settings for a safe follow-up extraction.
+7. Extract mode allocates a source-owned package folder and processes one page
+   at a time. Images, actual detected tables, OCR text, and PDFium screenshots
+   are released or persisted before moving to the next page.
+8. Atomic exporters create Markdown with page provenance, metadata JSON,
+   optional JSONL chunks, reports, and an optional SHA-256-verified original.
+9. Cancellation stops before the next page, preserves completed files, writes a
+   cancelled document report, and completes the batch report.
+
 ## Design Tradeoffs
 
 - Direct Copy remains on robocopy because whole-tree transfer is the mature path for that mode.
@@ -91,3 +132,9 @@
 - PDFium is kept behind a renderer/session port. Its calls remain sequential in one worker thread because PDFium is not thread-safe.
 - The exporter does not reuse the PDF-to-Markdown pipeline because page-image reconciliation and incremental bitmap ownership have stricter correctness requirements.
 - Existing embedded feature tabs participate in shared busy-state navigation so a new operation cannot be started while another module is active.
+- PDF Intelligence keeps PyMuPDF and pytesseract lazy so missing optional
+  dependencies never prevent application startup. PDFium remains the visual
+  renderer, preserving its sequential single-thread ownership rule.
+- Encrypted and corrupted files are document-open outcomes because inaccessible
+  documents cannot truthfully provide page geometry. Opened-page failures are
+  represented as `failed` page records.

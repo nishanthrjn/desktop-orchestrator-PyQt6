@@ -11,10 +11,88 @@ It also includes a Project Structure Generator for creating folder and file scaf
 - Duplicate detection uses staged verification: candidate filtering, partial fingerprinting, then full hashing only when needed.
 - Selective copy uses a buffered Python copy service with cancellation, logging, and overwrite policy support.
 - PDF Page Image Exporter converts every page of multiple local PDFs to verified PNG files with a page-level report.
+- PDF Intelligence Extractor classifies every PDF page and creates lightweight,
+  provenance-rich Markdown and optional RAG packages.
 - The UI stays responsive with dedicated worker objects and `QThread` orchestration.
 - The codebase remains separated into Presentation, Application, Domain, and Infrastructure layers.
 
 ## Operation Modes
+
+### PDF Intelligence Extractor
+
+The **PDF Intelligence Extractor** tab analyzes one or more local PDFs without
+uploading them. Add individual files, add a folder recursively, or drag PDF
+files into the drop area.
+
+Every opened page is classified as:
+
+- `text_based`
+- `scanned`
+- `mixed`
+- `image_heavy`
+- `blank`
+- `failed`
+
+Encrypted and corrupted PDFs are reported as document-open outcomes because
+their pages cannot be inspected safely. Document classification is derived from
+the complete page-level ledger.
+
+**Analyze Only** calculates page dimensions, rotation, direct-text metrics,
+image counts and coverage, classification, and document totals without creating
+an extraction package. The report can still be exported explicitly from the UI.
+
+**Extract** creates a source-owned, collision-safe package:
+
+```text
+SelectedDestination/
+  PdfFileName/
+    PdfFileName.md
+    PdfFileName.metadata.json
+    PdfFileName.chunks.jsonl       # when enabled
+    original/
+      PdfFileName.pdf              # when enabled
+    assets/
+      images/
+      pages/
+      tables/
+    logs/
+      extraction.log
+    extraction_report.json
+  batch_report.json
+```
+
+The default output is Markdown with page provenance, metadata JSON, extracted
+images, actual detected tables as CSV, and screenshots for scanned pages.
+JSONL chunks and retention of the unchanged original PDF are opt-in. Chunking is
+deterministic, page-aware, heading-aware, size bounded, and records source page,
+classification, extraction method, assets, tables, and SHA-256 provenance.
+
+PyMuPDF performs local text, metadata, image, geometry, and table analysis.
+Existing PDFium and Pillow components render and verify page screenshots at 150,
+200, or 300 DPI. OCR uses local Tesseract only when enabled and applicable. If
+the Python wrapper or Tesseract executable/language data is missing, direct
+extraction continues and the limitation is reported per job/page.
+
+Install the analysis feature with:
+
+```powershell
+python -m pip install -e ".[pdf-intelligence]"
+```
+
+For optional Tesseract integration:
+
+```powershell
+python -m pip install -e ".[pdf-intelligence-ocr]"
+```
+
+The Tesseract executable must also be installed locally and available on
+`PATH`. Configuration does not accept executable or shell-command paths.
+
+RAG consumers can ingest the Markdown for readable context, the optional JSONL
+for deterministic chunks, and metadata JSON for document/page provenance.
+Equations and list markers present in the direct text layer are preserved, but
+semantic equation reconstruction and complex layout recovery remain dependent
+on the source PDF.
 
 ### PDF Page Image Exporter
 
@@ -295,6 +373,7 @@ python -m unittest discover -s tests -v
 - Duplicate scan job logs: `logs/jobs/scan-YYYYMMDD-HHMMSS-<id>.log`
 - Selective copy job logs: `logs/jobs/selective-copy-YYYYMMDD-HHMMSS-<id>.log`
 - PDF page export logs: `logs/jobs/pdf-export-YYYYMMDD-HHMMSS-<id>.log`
+- PDF Intelligence logs: `logs/jobs/pdf-intelligence-YYYYMMDD-HHMMSS-<id>.log`
 
 The UI surfaces the active operation log path while work is in progress so support and troubleshooting stay simple.
 
@@ -304,6 +383,8 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - Duplicate scan cancellation stops the staged scan loop.
 - Selective copy cancellation stops the buffered Python copy loop.
 - PDF page export cancellation stops before the next page, after safely completing the current render/write.
+- PDF Intelligence cancellation stops before the next page, preserves completed
+  outputs, and marks document and batch reports as cancelled.
 - Cancellation does not roll back files already copied before the stop request was processed.
 
 ## Known Limitations
@@ -315,6 +396,11 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - A runtime environment must have `PyQt6` installed to launch the desktop UI.
 - PDFium rendering is deliberately sequential because PDFium calls are not thread-safe.
 - Pages above the exporter bitmap safety limit are reported as failed rather than risking uncontrolled memory allocation.
+- PDF Intelligence table export is conservative and writes CSV only when
+  PyMuPDF returns at least two meaningful rows and columns.
+- OCR quality and supported languages depend on the local Tesseract installation.
+- PyMuPDF is offered under AGPL or commercial licensing; distributors must
+  select terms appropriate for their packaging model.
 
 ## Future Extension Points
 

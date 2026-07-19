@@ -87,6 +87,7 @@ class MainWindow(QMainWindow):
         logger: logging.Logger,
         pdf2md_widget: QWidget | None = None,
         pdf_export_widget: QWidget | None = None,
+        pdf_intelligence_widget: QWidget | None = None,
     ) -> None:
         super().__init__()
         self._validator = validator
@@ -100,6 +101,7 @@ class MainWindow(QMainWindow):
         self._project_structure_generator = project_structure_generator
         self._pdf2md_widget = pdf2md_widget
         self._pdf_export_widget = pdf_export_widget
+        self._pdf_intelligence_widget = pdf_intelligence_widget
         self._busy_embedded_widgets: set[QWidget] = set()
         self._logger = logger
         self._view_model = MainWindowViewModel()
@@ -220,6 +222,13 @@ class MainWindow(QMainWindow):
             self.workflow_tabs.addTab(self.pdf_export_tab, "PDF Page Image Exporter")
         else:
             self.pdf_export_tab = None
+        if self._pdf_intelligence_widget is not None:
+            self.pdf_intelligence_tab = self._pdf_intelligence_widget
+            self.workflow_tabs.addTab(
+                self.pdf_intelligence_tab, "PDF Intelligence Extractor"
+            )
+        else:
+            self.pdf_intelligence_tab = None
         root_layout.addWidget(self.workflow_tabs)
 
         config_card = QFrame()
@@ -666,6 +675,7 @@ class MainWindow(QMainWindow):
             self._project_structure_generator,
             self._pdf2md_widget,
             self._pdf_export_widget,
+            self._pdf_intelligence_widget,
         ):
             if widget is not None and hasattr(widget, "busy_changed"):
                 widget.busy_changed.connect(
@@ -1298,8 +1308,19 @@ class MainWindow(QMainWindow):
             and self.workflow_tabs.currentWidget() is self.pdf_export_tab
         )
 
+    def _is_pdf_intelligence_tab(self) -> bool:
+        return (
+            self.pdf_intelligence_tab is not None
+            and self.workflow_tabs.currentWidget() is self.pdf_intelligence_tab
+        )
+
     def _is_embedded_module_tab(self) -> bool:
-        return self._is_project_structure_tab() or self._is_pdf2md_tab() or self._is_pdf_export_tab()
+        return (
+            self._is_project_structure_tab()
+            or self._is_pdf2md_tab()
+            or self._is_pdf_export_tab()
+            or self._is_pdf_intelligence_tab()
+        )
 
     def _update_workflow_tab_enabled_state(self, is_file_operation_busy: bool) -> None:
         copy_index = self.workflow_tabs.indexOf(self.copy_tab)
@@ -1309,7 +1330,12 @@ class MainWindow(QMainWindow):
             self.workflow_tabs.setTabEnabled(copy_index, not embedded_busy)
         if delete_index >= 0:
             self.workflow_tabs.setTabEnabled(delete_index, not embedded_busy)
-        for widget in (self.project_structure_tab, self.pdf2md_tab, self.pdf_export_tab):
+        for widget in (
+            self.project_structure_tab,
+            self.pdf2md_tab,
+            self.pdf_export_tab,
+            self.pdf_intelligence_tab,
+        ):
             if widget is None:
                 continue
             index = self.workflow_tabs.indexOf(widget)

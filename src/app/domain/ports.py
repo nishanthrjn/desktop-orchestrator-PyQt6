@@ -24,6 +24,10 @@ from .pdf_export_models import (
     PdfDocumentInfo,
     RenderedPage,
 )
+from .pdf_intelligence_models import (
+    PdfDocumentAnalysis,
+    PdfIntelligenceBatchResult,
+)
 
 EventCallback = Callable[[CopyProgressEvent], None]
 DeleteEventCallback = Callable[[DeleteProgressEvent], None]
@@ -161,3 +165,51 @@ class PdfConversionReportExporter(Protocol):
 
     def export_json(self, result: BatchConversionResult, destination: Path) -> Path:
         """Write a UTF-8 JSON report atomically."""
+
+
+class PdfIntelligenceAnalyzer(Protocol):
+    """Inspect one PDF and return a reconciled page-level ledger."""
+
+    def analyze(
+        self,
+        source: Path,
+        settings: object,
+        *,
+        is_cancelled: CancellationCheck,
+        on_page: Callable[[object, int], None] | None = None,
+    ) -> PdfDocumentAnalysis:
+        """Analyze all accessible pages without writing extraction output."""
+
+
+class PdfOcrExtractor(Protocol):
+    """Optional local OCR capability."""
+
+    def availability(self) -> tuple[bool, str | None]:
+        """Return availability and a user-facing reason when unavailable."""
+
+    def extract_text(self, rendered_page: object, languages: str) -> str:
+        """Extract local OCR text from one rendered page."""
+
+
+class PdfIntelligencePackageExporter(Protocol):
+    """Write one page-incremental source-owned extraction package."""
+
+    def extract(
+        self,
+        plan: object,
+        analysis: PdfDocumentAnalysis,
+        config: object,
+        *,
+        is_cancelled: CancellationCheck,
+        on_phase: Callable[[str, int, int], None],
+    ) -> tuple[PdfDocumentAnalysis, tuple[Path, ...], bool, tuple[str, ...]]:
+        """Write and verify enabled package outputs."""
+
+
+class PdfIntelligenceReportExporterPort(Protocol):
+    """Persist a portable PDF Intelligence batch report."""
+
+    def export(
+        self, result: PdfIntelligenceBatchResult, destination: Path
+    ) -> Path:
+        """Atomically export a UTF-8 JSON report."""

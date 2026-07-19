@@ -134,7 +134,7 @@ def _extract_page(
     the whole page is rendered to a PNG instead of attempting text extraction.
     Individual embedded images are still extracted alongside the rendered page.
     """
-    text_md = _page_text_to_markdown(page)
+    text_md = page_text_to_markdown(page)
     sparse = _is_text_sparse(text_md)
 
     images: list[ImageAsset] = []
@@ -313,7 +313,7 @@ def _extract_embedded_images(
 # Text extraction
 # ---------------------------------------------------------------------------
 
-def _page_text_to_markdown(page: object) -> str:
+def page_text_to_markdown(page: object) -> str:
     """Build Markdown from page text using font-size-based heading detection."""
     import fitz
 
@@ -371,3 +371,8 @@ def _page_text_to_markdown(page: object) -> str:
             md_lines.append("\n".join(block_parts))
 
     return "\n\n".join(md_lines)
+
+
+# Backwards-compatible private alias for callers/tests written before the
+# formatter became a shared PDF utility.
+_page_text_to_markdown = page_text_to_markdown

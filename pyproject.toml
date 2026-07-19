@@ -25,6 +25,13 @@ pdf2md-ocr = [
   "pymupdf>=1.23,<2",
   "pytesseract>=0.3",
 ]
+pdf-intelligence = [
+  "pymupdf>=1.23,<2",
+]
+pdf-intelligence-ocr = [
+  "pymupdf>=1.23,<2",
+  "pytesseract>=0.3,<1",
+]
 pdf2md-marker = [
   "typer>=0.12,<1",
   "marker-pdf>=0.2",

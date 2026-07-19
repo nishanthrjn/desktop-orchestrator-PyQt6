@@ -2,40 +2,20 @@
 
 from __future__ import annotations
 
-import json
-import os
-import tempfile
 from pathlib import Path
 
 from app.domain.pdf_export_models import BatchConversionResult
+from app.infrastructure.filesystem.atomic_file_writer import AtomicFileWriter
 
 
 class JsonPdfConversionReportExporter:
     """Write complete batch and page result data atomically."""
 
+    def __init__(self, writer: AtomicFileWriter | None = None) -> None:
+        self._writer = writer or AtomicFileWriter()
+
     def export_json(self, result: BatchConversionResult, destination: Path) -> Path:
-        destination = Path(destination)
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        payload = self._to_dict(result)
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=f".{destination.stem}-",
-            suffix=".json.tmp",
-            dir=destination.parent,
-        )
-        temporary_path = Path(temporary_name)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as handle:
-                json.dump(payload, handle, ensure_ascii=False, indent=2)
-                handle.write("\n")
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary_path, destination)
-            return destination
-        finally:
-            try:
-                temporary_path.unlink(missing_ok=True)
-            except OSError:
-                pass
+        return self._writer.write_json(Path(destination), self._to_dict(result))
 
     @staticmethod
     def _to_dict(result: BatchConversionResult) -> dict[str, object]:

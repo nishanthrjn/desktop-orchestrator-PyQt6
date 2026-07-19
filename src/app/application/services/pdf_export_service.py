@@ -13,6 +13,7 @@ from app.application.services.pdf_export_file_naming import (
     PlannedPdfOutput,
     ensure_source_marker,
 )
+from app.application.services.page_ledger import reconcile_page_ledger
 from app.domain.enums import (
     MessageLevel,
     PdfBatchStatus,
@@ -426,45 +427,23 @@ def _reconcile_pdf_result(
     *,
     fatal_open_error: bool,
 ) -> PdfConversionResult:
-    by_page: dict[int, PageConversionResult] = {}
-    duplicate_pages: set[int] = set()
     reconciliation_fault = False
-    expected_numbers = set(range(1, declared_page_count + 1))
-    for item in page_results:
-        if item.page_number not in expected_numbers:
-            reconciliation_fault = True
-            errors.append(f"Unexpected page result record for page {item.page_number}.")
-            continue
-        if item.page_number in by_page:
-            duplicate_pages.add(item.page_number)
-        else:
-            by_page[item.page_number] = item
-
-    if duplicate_pages:
+    ledger = reconcile_page_ledger(
+        page_results,
+        declared_page_count,
+        page_number=lambda item: item.page_number,
+        failure_record=lambda page_number, message: PageConversionResult(
+                pdf_path=source.path,
+                page_number=page_number,
+                status=PdfPageStatus.FAILED,
+                error_type="ReconciliationError",
+                error_message=message,
+            ),
+    )
+    by_page = {item.page_number: item for item in ledger.records}
+    if ledger.errors:
         reconciliation_fault = True
-        message = f"Duplicate page result records: {sorted(duplicate_pages)}"
-        errors.append(message)
-        for page_number in duplicate_pages:
-            by_page[page_number] = PageConversionResult(
-                pdf_path=source.path,
-                page_number=page_number,
-                status=PdfPageStatus.FAILED,
-                error_type="ReconciliationError",
-                error_message=message,
-            )
-
-    for page_number in range(1, declared_page_count + 1):
-        if page_number not in by_page:
-            reconciliation_fault = True
-            message = f"Missing page result record for page {page_number}."
-            errors.append(message)
-            by_page[page_number] = PageConversionResult(
-                pdf_path=source.path,
-                page_number=page_number,
-                status=PdfPageStatus.FAILED,
-                error_type="ReconciliationError",
-                error_message=message,
-            )
+        errors.extend(ledger.errors)
 
     for page_number, item in tuple(by_page.items()):
         if item.status != PdfPageStatus.SUCCESS:

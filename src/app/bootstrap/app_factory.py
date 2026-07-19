@@ -12,6 +12,8 @@ from app.application.services.project_structure_parser import ProjectStructurePa
 from app.application.services.project_structure_validator import ProjectStructureValidator
 from app.application.services.pdf_export_file_naming import OutputPathPlanner
 from app.application.services.pdf_export_service import PdfExportService
+from app.application.services.pdf_intelligence_output_planner import PdfIntelligenceOutputPlanner
+from app.application.services.pdf_intelligence_service import PdfIntelligenceService
 from app.application.use_cases.build_copy_plan import BuildCopyPlanUseCase
 from app.application.use_cases.cancel_active_operation import CancelActiveOperationUseCase
 from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
@@ -23,6 +25,7 @@ from app.application.use_cases.validate_delete_target import ValidateDeleteTarge
 from app.application.use_cases.validate_paths import ValidatePathsUseCase
 from app.application.use_cases.export_pdf_pages import ExportPdfPagesUseCase
 from app.application.use_cases.validate_pdf_export_files import ValidatePdfExportFilesUseCase
+from app.application.use_cases.run_pdf_intelligence import RunPdfIntelligenceUseCase
 from app.infrastructure.duplicates.scanner import DuplicateScanner
 from app.infrastructure.filesystem.adaptive_copy_engine import AdaptiveCopyEngine
 from app.infrastructure.filesystem.folder_inspector import FolderInspector
@@ -44,9 +47,15 @@ from app.infrastructure.pdf2md.merger import MarkdownMerger
 from app.infrastructure.pdf_export.page_image_writer import AtomicPngWriter
 from app.infrastructure.pdf_export.pdfium_renderer import PdfiumPageRenderer
 from app.infrastructure.pdf_export.report_exporter import JsonPdfConversionReportExporter
+from app.infrastructure.filesystem.atomic_file_writer import AtomicFileWriter
+from app.infrastructure.pdf_intelligence.ocr import TesseractOcrExtractor
+from app.infrastructure.pdf_intelligence.package_writer import PdfIntelligencePackageWriter
+from app.infrastructure.pdf_intelligence.pymupdf_analyzer import PyMuPdfAnalyzer
+from app.infrastructure.pdf_intelligence.report_exporter import PdfIntelligenceReportExporter
 from app.presentation.styles.theme import apply_dark_theme
 from app.presentation.widgets.pdf2md_widget import Pdf2MdWidget
 from app.presentation.widgets.pdf_page_image_exporter_widget import PdfPageImageExporterWidget
+from app.presentation.widgets.pdf_intelligence_widget import PdfIntelligenceWidget
 from app.presentation.widgets.project_structure_generator_widget import ProjectStructureGeneratorWidget
 from app.presentation.windows.main_window import MainWindow
 
@@ -158,6 +167,39 @@ def build_application() -> tuple[QApplication, MainWindow]:
         logger=logger,
     )
 
+    pdf_intelligence_ocr = TesseractOcrExtractor()
+    pdf_intelligence_reporter = PdfIntelligenceReportExporter()
+    pdf_intelligence_package_writer = PdfIntelligencePackageWriter(
+        renderer=pdf_export_renderer,
+        image_writer=AtomicPngWriter(),
+        atomic_writer=AtomicFileWriter(),
+        ocr=pdf_intelligence_ocr,
+        log_writer=operation_log_writer,
+        logger=logger,
+    )
+    pdf_intelligence_service = PdfIntelligenceService(
+        analyzer=PyMuPdfAnalyzer(logger),
+        package_writer=pdf_intelligence_package_writer,
+        output_planner=PdfIntelligenceOutputPlanner(),
+        report_exporter=pdf_intelligence_reporter,
+        ocr=pdf_intelligence_ocr,
+        log_writer=operation_log_writer,
+        logger=logger,
+    )
+    pdf_intelligence_widget = PdfIntelligenceWidget(
+        validate_use_case=ValidatePdfExportFilesUseCase(pdf_export_renderer),
+        run_use_case=RunPdfIntelligenceUseCase(
+            service=pdf_intelligence_service,
+            active_operations=active_operations,
+            log_paths=log_paths,
+            logger=logger,
+        ),
+        cancel_active_operation=cancel_active_operation,
+        report_exporter=pdf_intelligence_reporter,
+        ocr=pdf_intelligence_ocr,
+        logger=logger,
+    )
+
     window = MainWindow(
         validator=validator,
         delete_validator=delete_validator,
@@ -170,6 +212,7 @@ def build_application() -> tuple[QApplication, MainWindow]:
         project_structure_generator=project_structure_generator,
         pdf2md_widget=pdf2md_widget,
         pdf_export_widget=pdf_export_widget,
+        pdf_intelligence_widget=pdf_intelligence_widget,
         logger=logger,
     )
     return qt_app, window
