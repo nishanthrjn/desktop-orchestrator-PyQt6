@@ -28,6 +28,11 @@ from .pdf_intelligence_models import (
     PdfDocumentAnalysis,
     PdfIntelligenceBatchResult,
 )
+from .jupyter_extractor_models import (
+    BatchNotebookExtractionResult,
+    NotebookAnalysis,
+    NotebookSource,
+)
 
 EventCallback = Callable[[CopyProgressEvent], None]
 DeleteEventCallback = Callable[[DeleteProgressEvent], None]
@@ -211,5 +216,52 @@ class PdfIntelligenceReportExporterPort(Protocol):
 
     def export(
         self, result: PdfIntelligenceBatchResult, destination: Path
+    ) -> Path:
+        """Atomically export a UTF-8 JSON report."""
+
+
+class NotebookParserPort(Protocol):
+    """Parse and validate one notebook without executing it."""
+
+    def parse(self, path: Path) -> dict:
+        """Return validated notebook content."""
+
+
+class NotebookAnalyzerPort(Protocol):
+    """Produce notebook- and cell-level analysis."""
+
+    def analyze(
+        self,
+        source: NotebookSource,
+        notebook: dict,
+        config: object,
+        *,
+        is_cancelled: CancellationCheck,
+        on_cell: Callable[[int, int], None],
+    ) -> NotebookAnalysis:
+        """Analyze every cell without executing notebook code."""
+
+
+class NotebookMarkdownExporterPort(Protocol):
+    """Write notebook Markdown and verified local assets."""
+
+    def export(
+        self,
+        analysis: NotebookAnalysis,
+        markdown_path: Path,
+        assets_dir: Path,
+        config: object,
+        *,
+        is_cancelled: CancellationCheck,
+        on_cell: Callable[[int, int], None],
+    ) -> tuple:
+        """Return Markdown and reconciled cell/asset/chunk inputs."""
+
+
+class NotebookReportExporterPort(Protocol):
+    """Persist a portable notebook batch report."""
+
+    def export(
+        self, result: BatchNotebookExtractionResult, destination: Path
     ) -> Path:
         """Atomically export a UTF-8 JSON report."""

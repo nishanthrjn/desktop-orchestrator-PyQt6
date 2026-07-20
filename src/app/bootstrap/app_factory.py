@@ -14,6 +14,9 @@ from app.application.services.pdf_export_file_naming import OutputPathPlanner
 from app.application.services.pdf_export_service import PdfExportService
 from app.application.services.pdf_intelligence_output_planner import PdfIntelligenceOutputPlanner
 from app.application.services.pdf_intelligence_service import PdfIntelligenceService
+from app.application.services.jupyter_notebook_analyzer import JupyterNotebookAnalyzer
+from app.application.services.jupyter_output_planner import JupyterOutputPlanner
+from app.application.services.jupyter_extraction_service import JupyterExtractionService
 from app.application.use_cases.build_copy_plan import BuildCopyPlanUseCase
 from app.application.use_cases.cancel_active_operation import CancelActiveOperationUseCase
 from app.application.use_cases.execute_selective_copy import ExecuteSelectiveCopyUseCase
@@ -26,6 +29,7 @@ from app.application.use_cases.validate_paths import ValidatePathsUseCase
 from app.application.use_cases.export_pdf_pages import ExportPdfPagesUseCase
 from app.application.use_cases.validate_pdf_export_files import ValidatePdfExportFilesUseCase
 from app.application.use_cases.run_pdf_intelligence import RunPdfIntelligenceUseCase
+from app.application.use_cases.run_jupyter_extraction import RunJupyterExtractionUseCase
 from app.infrastructure.duplicates.scanner import DuplicateScanner
 from app.infrastructure.filesystem.adaptive_copy_engine import AdaptiveCopyEngine
 from app.infrastructure.filesystem.folder_inspector import FolderInspector
@@ -52,10 +56,14 @@ from app.infrastructure.pdf_intelligence.ocr import TesseractOcrExtractor
 from app.infrastructure.pdf_intelligence.package_writer import PdfIntelligencePackageWriter
 from app.infrastructure.pdf_intelligence.pymupdf_analyzer import PyMuPdfAnalyzer
 from app.infrastructure.pdf_intelligence.report_exporter import PdfIntelligenceReportExporter
+from app.infrastructure.jupyter_extractor.markdown_exporter import NotebookMarkdownExporter
+from app.infrastructure.jupyter_extractor.notebook_parser import NotebookParser
+from app.infrastructure.jupyter_extractor.report_exporter import NotebookExtractionReportExporter
 from app.presentation.styles.theme import apply_dark_theme
 from app.presentation.widgets.pdf2md_widget import Pdf2MdWidget
 from app.presentation.widgets.pdf_page_image_exporter_widget import PdfPageImageExporterWidget
 from app.presentation.widgets.pdf_intelligence_widget import PdfIntelligenceWidget
+from app.presentation.widgets.jupyter_notebook_extractor_widget import JupyterNotebookExtractorWidget
 from app.presentation.widgets.project_structure_generator_widget import ProjectStructureGeneratorWidget
 from app.presentation.windows.main_window import MainWindow
 
@@ -200,6 +208,29 @@ def build_application() -> tuple[QApplication, MainWindow]:
         logger=logger,
     )
 
+    notebook_reporter = NotebookExtractionReportExporter()
+    notebook_service = JupyterExtractionService(
+        parser=NotebookParser(),
+        analyzer=JupyterNotebookAnalyzer(),
+        markdown_exporter=NotebookMarkdownExporter(AtomicFileWriter(), logger),
+        output_planner=JupyterOutputPlanner(),
+        report_exporter=notebook_reporter,
+        writer=AtomicFileWriter(),
+        log_writer=operation_log_writer,
+        logger=logger,
+    )
+    jupyter_extractor_widget = JupyterNotebookExtractorWidget(
+        run_use_case=RunJupyterExtractionUseCase(
+            service=notebook_service,
+            active_operations=active_operations,
+            log_paths=log_paths,
+            logger=logger,
+        ),
+        cancel_active_operation=cancel_active_operation,
+        report_exporter=notebook_reporter,
+        logger=logger,
+    )
+
     window = MainWindow(
         validator=validator,
         delete_validator=delete_validator,
@@ -213,6 +244,7 @@ def build_application() -> tuple[QApplication, MainWindow]:
         pdf2md_widget=pdf2md_widget,
         pdf_export_widget=pdf_export_widget,
         pdf_intelligence_widget=pdf_intelligence_widget,
+        jupyter_extractor_widget=jupyter_extractor_widget,
         logger=logger,
     )
     return qt_app, window

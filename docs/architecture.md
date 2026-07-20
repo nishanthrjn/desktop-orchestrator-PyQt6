@@ -12,6 +12,8 @@
 - `pdf_export_worker.py` moves PDF validation and conversion off the Qt main thread.
 - `pdf_intelligence_widget.py`, its table model, and `pdf_intelligence_worker.py`
   provide responsive analyze-only and extraction workflows with page previews.
+- `jupyter_notebook_extractor_widget.py`, its table model, and worker provide
+  responsive local notebook analysis, extraction, progress, and cancellation.
 
 ### Application
 
@@ -31,6 +33,9 @@
 - `pdf_intelligence_output_planner.py` allocates source-owned package folders.
 - `page_ledger.py` supplies exact-one-record-per-page reconciliation shared by
   the page image exporter and PDF Intelligence analyzer.
+- `jupyter_extraction_service.py` coordinates notebook parsing, cell-level
+  inclusion outcomes, package generation, continuation after invalid inputs,
+  and shared cancellation ownership.
 
 ### Domain
 
@@ -60,6 +65,21 @@
 - `pdf_intelligence/ocr.py` detects and invokes optional local Tesseract OCR.
 - `filesystem/atomic_file_writer.py` provides common atomic UTF-8, JSON, JSONL,
   bytes, and verified-copy persistence.
+- `jupyter_extractor/` validates notebook JSON/schema without execution and
+  exports Markdown, verified image assets, combined content, and reports.
+
+### Jupyter Notebook Content Extraction
+
+1. The extractor widget deduplicates selected `.ipynb` paths and constructs a
+   typed request.
+2. A dedicated `QThread` worker invokes `RunJupyterExtractionUseCase`.
+3. `ActiveOperationRegistry` owns cooperative cancellation and exclusivity.
+4. The service parses with `nbformat` validation, analyzes every cell, and
+   continues safely after a corrupt notebook.
+5. Infrastructure exporters write separate Markdown, images, combined
+   Markdown, metadata, optional JSONL, and reports atomically.
+6. No kernel, execution client, shell command, network upload, or code
+   evaluation is part of this runtime path.
 
 ## Runtime Flows
 

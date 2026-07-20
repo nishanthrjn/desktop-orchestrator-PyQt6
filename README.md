@@ -18,6 +18,51 @@ It also includes a Project Structure Generator for creating folder and file scaf
 
 ## Operation Modes
 
+### Jupyter Notebook Content Extractor
+
+The **Jupyter Notebook Content Extractor** tab reads one or more local `.ipynb`
+files and produces study- and RAG-ready Markdown without starting a kernel or
+executing any notebook code. Files are never uploaded.
+
+Add individual notebooks, recursively discover a folder, or drag files and
+folders into the tab. **Analyze** validates notebook JSON/schema and reports
+cell/output/image counts without creating an extraction package. **Extract**
+can create:
+
+```text
+notebook_extraction_output/
+  00_README.md
+  ALL_NOTEBOOKS_COMBINED.md
+  metadata.json
+  chunks.jsonl                 # optional
+  notebooks_markdown/
+    01_first_notebook.md
+  assets/
+    01_first_notebook/
+  reports/
+    extraction_report.json
+```
+
+Markdown cells, code, text/stream/display/execute results, error outputs, and
+verified PNG/JPEG outputs are supported. JavaScript, widget state, opaque
+binary data, empty cells, and hidden cells are excluded by default. Raw
+notebook metadata and execution counters are opt-in.
+
+Install the project normally; `nbformat` provides full notebook schema
+validation and does not require Jupyter Notebook or JupyterLab:
+
+```powershell
+python -m pip install -e .
+```
+
+Use `ALL_NOTEBOOKS_COMBINED.md` with NotebookLM, Claude, or ChatGPT. Enable
+**JSONL chunks** for deterministic cell-aware RAG records with source hashes,
+cell provenance, content types, and asset references.
+
+Limitations: interactive widgets, JavaScript visualizations, arbitrary binary
+MIME data, and complex HTML-only visualizations are not rendered. Missing
+relative images remain linked and are reported as warnings.
+
 ### PDF Intelligence Extractor
 
 The **PDF Intelligence Extractor** tab analyzes one or more local PDFs without
@@ -374,6 +419,7 @@ python -m unittest discover -s tests -v
 - Selective copy job logs: `logs/jobs/selective-copy-YYYYMMDD-HHMMSS-<id>.log`
 - PDF page export logs: `logs/jobs/pdf-export-YYYYMMDD-HHMMSS-<id>.log`
 - PDF Intelligence logs: `logs/jobs/pdf-intelligence-YYYYMMDD-HHMMSS-<id>.log`
+- Notebook extraction logs: `logs/jobs/jupyter-extractor-YYYYMMDD-HHMMSS-<id>.log`
 
 The UI surfaces the active operation log path while work is in progress so support and troubleshooting stay simple.
 
@@ -385,6 +431,8 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - PDF page export cancellation stops before the next page, after safely completing the current render/write.
 - PDF Intelligence cancellation stops before the next page, preserves completed
   outputs, and marks document and batch reports as cancelled.
+- Notebook extraction cancellation stops before the next cell or notebook,
+  finishes the active atomic write, and preserves completed outputs.
 - Cancellation does not roll back files already copied before the stop request was processed.
 
 ## Known Limitations

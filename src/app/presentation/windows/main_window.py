@@ -88,6 +88,7 @@ class MainWindow(QMainWindow):
         pdf2md_widget: QWidget | None = None,
         pdf_export_widget: QWidget | None = None,
         pdf_intelligence_widget: QWidget | None = None,
+        jupyter_extractor_widget: QWidget | None = None,
     ) -> None:
         super().__init__()
         self._validator = validator
@@ -102,6 +103,7 @@ class MainWindow(QMainWindow):
         self._pdf2md_widget = pdf2md_widget
         self._pdf_export_widget = pdf_export_widget
         self._pdf_intelligence_widget = pdf_intelligence_widget
+        self._jupyter_extractor_widget = jupyter_extractor_widget
         self._busy_embedded_widgets: set[QWidget] = set()
         self._logger = logger
         self._view_model = MainWindowViewModel()
@@ -229,6 +231,13 @@ class MainWindow(QMainWindow):
             )
         else:
             self.pdf_intelligence_tab = None
+        if self._jupyter_extractor_widget is not None:
+            self.jupyter_extractor_tab = self._jupyter_extractor_widget
+            self.workflow_tabs.addTab(
+                self.jupyter_extractor_tab, "Jupyter Notebook Content Extractor"
+            )
+        else:
+            self.jupyter_extractor_tab = None
         root_layout.addWidget(self.workflow_tabs)
 
         config_card = QFrame()
@@ -676,6 +685,7 @@ class MainWindow(QMainWindow):
             self._pdf2md_widget,
             self._pdf_export_widget,
             self._pdf_intelligence_widget,
+            self._jupyter_extractor_widget,
         ):
             if widget is not None and hasattr(widget, "busy_changed"):
                 widget.busy_changed.connect(
@@ -1314,12 +1324,19 @@ class MainWindow(QMainWindow):
             and self.workflow_tabs.currentWidget() is self.pdf_intelligence_tab
         )
 
+    def _is_jupyter_extractor_tab(self) -> bool:
+        return (
+            self.jupyter_extractor_tab is not None
+            and self.workflow_tabs.currentWidget() is self.jupyter_extractor_tab
+        )
+
     def _is_embedded_module_tab(self) -> bool:
         return (
             self._is_project_structure_tab()
             or self._is_pdf2md_tab()
             or self._is_pdf_export_tab()
             or self._is_pdf_intelligence_tab()
+            or self._is_jupyter_extractor_tab()
         )
 
     def _update_workflow_tab_enabled_state(self, is_file_operation_busy: bool) -> None:
@@ -1335,6 +1352,7 @@ class MainWindow(QMainWindow):
             self.pdf2md_tab,
             self.pdf_export_tab,
             self.pdf_intelligence_tab,
+            self.jupyter_extractor_tab,
         ):
             if widget is None:
                 continue
