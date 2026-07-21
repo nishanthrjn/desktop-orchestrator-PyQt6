@@ -56,6 +56,9 @@
 - `logging/operation_log_writer.py` persists scan and selective-copy job logs.
 - `pdf_export/pdfium_renderer.py` isolates pypdfium2/PDFium and native resource lifetimes.
 - `pdf_export/page_image_writer.py` atomically writes and decodes each PNG before success is recorded.
+- `pdf_export/page_image_stitcher.py` performs optional, atomic vertical
+  stitching from the reconciled current-run page list. Its status is independent
+  from page-export status and observes the shared cancellation token.
 - `pdf_export/report_exporter.py` atomically writes UTF-8 JSON reports.
 - `pdf_intelligence/pymupdf_analyzer.py` performs page-scoped text, geometry,
   image-coverage, rotation, and metadata analysis through lazy-loaded PyMuPDF.

@@ -87,6 +87,17 @@ class PdfPageStatus(str, Enum):
     CANCELLED = "Cancelled"
 
 
+class StitchingStatus(str, Enum):
+    """Terminal outcome of optional per-PDF image stitching."""
+
+    NOT_REQUESTED = "NotRequested"
+    SKIPPED_DUE_TO_PAGE_FAILURES = "SkippedDueToPageFailures"
+    SKIPPED_EXISTING = "SkippedExisting"
+    SUCCESS = "Success"
+    FAILED = "Failed"
+    CANCELLED = "Cancelled"
+
+
 class PdfFileStatus(str, Enum):
     """Validation and conversion status for one selected PDF."""
 

@@ -25,6 +25,7 @@ from app.infrastructure.filesystem.local_filesystem import LocalFileSystem
 from app.infrastructure.logging.log_paths import LogPathStrategy
 from app.infrastructure.logging.operation_log_writer import OperationLogWriter
 from app.infrastructure.pdf_export.page_image_writer import AtomicPngWriter
+from app.infrastructure.pdf_export.page_image_stitcher import PageImageStitcher
 from app.infrastructure.pdf_export.pdfium_renderer import PdfiumPageRenderer
 from app.infrastructure.pdf_export.report_exporter import JsonPdfConversionReportExporter
 from app.presentation.widgets.pdf_page_image_exporter_widget import PdfPageImageExporterWidget
@@ -65,6 +66,7 @@ class PdfExportWidgetIntegrationTests(unittest.TestCase):
                 output_planner=planner,
                 log_writer=OperationLogWriter(filesystem),
                 logger=logger,
+                stitcher=PageImageStitcher(),
             )
             cancel = CancelActiveOperationUseCase(active_operations, logger)
             widget = PdfPageImageExporterWidget(
@@ -84,16 +86,21 @@ class PdfExportWidgetIntegrationTests(unittest.TestCase):
             widget._validate_paths((source,))
             self.assertTrue(self._wait_until(lambda: not widget.is_busy))
             self.assertEqual(widget._table_model.rowCount(), 1)
+            self.assertFalse(widget.stitch_checkbox.isChecked())
 
             widget.destination_edit.setText(str(output))
             widget._validate_destination()
             self.assertTrue(widget.convert_button.isEnabled())
+            widget.stitch_checkbox.setChecked(True)
             widget._start_export()
             self.assertTrue(self._wait_until(lambda: not widget.is_busy))
 
             self.assertIsNotNone(widget._last_result)
             self.assertEqual(widget._last_result.status, PdfBatchStatus.COMPLETED_SUCCESSFULLY)
             self.assertEqual(widget._last_result.successful_pages, 2)
+            stitching = widget._last_result.pdf_results[0].stitching
+            self.assertEqual(stitching.status.value, "Success")
+            self.assertTrue(stitching.output_path.is_file())
             widget.close()
             widget.deleteLater()
             self.app.processEvents()

@@ -74,6 +74,13 @@ class PdfExportReportTests(unittest.TestCase):
             self.assertEqual(payload["pdf_results"][0]["page_results"][0]["page_number"], 1)
             self.assertEqual(payload["pdf_results"][0]["expected_page_numbers"], [1])
             self.assertEqual(len(payload["pdf_results"][0]["output_files_created_during_run"]), 1)
+            self.assertFalse(payload["pdf_results"][0]["stitching_enabled"])
+            self.assertEqual(
+                payload["pdf_results"][0]["stitching_status"], "NotRequested"
+            )
+            self.assertIn("stitched_image_path", payload["pdf_results"][0])
+            self.assertIn("stitching_warnings", payload["pdf_results"][0])
+            self.assertIn("stitching_error_message", payload["pdf_results"][0])
             self.assertIn("測試", report.read_text(encoding="utf-8"))
 
 

@@ -49,6 +49,7 @@ from app.application.use_cases.merge_markdowns import MergeMarkdownsUseCase
 from app.infrastructure.pdf2md.converter import PdfConverter
 from app.infrastructure.pdf2md.merger import MarkdownMerger
 from app.infrastructure.pdf_export.page_image_writer import AtomicPngWriter
+from app.infrastructure.pdf_export.page_image_stitcher import PageImageStitcher
 from app.infrastructure.pdf_export.pdfium_renderer import PdfiumPageRenderer
 from app.infrastructure.pdf_export.report_exporter import JsonPdfConversionReportExporter
 from app.infrastructure.filesystem.atomic_file_writer import AtomicFileWriter
@@ -160,6 +161,7 @@ def build_application() -> tuple[QApplication, MainWindow]:
         output_planner=pdf_export_output_planner,
         log_writer=operation_log_writer,
         logger=logger,
+        stitcher=PageImageStitcher(),
     )
     pdf_export_widget = PdfPageImageExporterWidget(
         validate_use_case=ValidatePdfExportFilesUseCase(pdf_export_renderer),

@@ -12,6 +12,7 @@ from .enums import (
     PdfExportOverwritePolicy,
     PdfFileStatus,
     PdfPageStatus,
+    StitchingStatus,
 )
 
 
@@ -53,6 +54,58 @@ class PageConversionResult:
 
 
 @dataclass(frozen=True, slots=True)
+class StitchingOptions:
+    """Safe settings for vertical post-processing."""
+
+    enabled: bool = False
+    page_spacing_px: int = 20
+    normalize_page_widths: bool = True
+    background_rgb: tuple[int, int, int] = (255, 255, 255)
+    warn_pixel_threshold: int = 200_000_000
+    max_pixel_threshold: int = 400_000_000
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool or type(self.normalize_page_widths) is not bool:
+            raise ValueError("Stitching flags must be booleans.")
+        if type(self.page_spacing_px) is not int or not 0 <= self.page_spacing_px <= 1000:
+            raise ValueError("Page spacing must be between 0 and 1000 pixels.")
+        if (
+            type(self.warn_pixel_threshold) is not int
+            or type(self.max_pixel_threshold) is not int
+            or self.warn_pixel_threshold <= 0
+            or self.max_pixel_threshold < self.warn_pixel_threshold
+        ):
+            raise ValueError("Stitching pixel thresholds are invalid.")
+        if (
+            len(self.background_rgb) != 3
+            or any(type(value) is not int or not 0 <= value <= 255 for value in self.background_rgb)
+        ):
+            raise ValueError("Stitching background must be an RGB tuple.")
+
+
+@dataclass(frozen=True, slots=True)
+class StitchingResult:
+    """Post-processing result kept separate from the page ledger."""
+
+    enabled: bool
+    status: StitchingStatus
+    output_path: Path | None = None
+    width: int = 0
+    height: int = 0
+    file_size_bytes: int = 0
+    estimated_pixel_count: int = 0
+    estimated_memory_bytes: int = 0
+    page_spacing_px: int = 20
+    normalized_page_widths: bool = True
+    warnings: tuple[str, ...] = ()
+    error_message: str | None = None
+
+
+def stitching_not_requested() -> StitchingResult:
+    return StitchingResult(False, StitchingStatus.NOT_REQUESTED)
+
+
+@dataclass(frozen=True, slots=True)
 class PdfConversionRequest:
     """Immutable settings and validated inputs for one export batch."""
 
@@ -61,6 +114,7 @@ class PdfConversionRequest:
     dpi: int
     selected_overwrite_policy: PdfExportOverwritePolicy
     effective_overwrite_policy: PdfExportOverwritePolicy
+    stitching: StitchingOptions = field(default_factory=StitchingOptions)
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +131,7 @@ class PdfConversionResult:
     ended_at: datetime
     warnings: tuple[str, ...] = ()
     errors: tuple[str, ...] = ()
+    stitching: StitchingResult = field(default_factory=stitching_not_requested)
 
     @property
     def successful_pages(self) -> int:

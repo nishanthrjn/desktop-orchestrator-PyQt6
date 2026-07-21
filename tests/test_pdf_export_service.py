@@ -15,8 +15,15 @@ from app.domain.enums import (
     PdfExportOverwritePolicy,
     PdfFileStatus,
     PdfPageStatus,
+    StitchingStatus,
 )
-from app.domain.pdf_export_models import PdfConversionRequest, PdfDocumentInfo, RenderedPage
+from app.domain.pdf_export_models import (
+    PdfConversionRequest,
+    PdfDocumentInfo,
+    RenderedPage,
+    StitchingOptions,
+    StitchingResult,
+)
 from app.infrastructure.filesystem.local_filesystem import LocalFileSystem
 from app.infrastructure.logging.operation_log_writer import OperationLogWriter
 
@@ -92,6 +99,13 @@ class VanishingWriter(FakeWriter):
         return size
 
 
+class FailingStitcher:
+    def stitch_pages(self, *args: object, **kwargs: object) -> StitchingResult:
+        return StitchingResult(
+            True, StitchingStatus.FAILED, error_message="simulated stitch failure"
+        )
+
+
 class PdfExportServiceTests(unittest.TestCase):
     def _run(
         self,
@@ -104,6 +118,8 @@ class PdfExportServiceTests(unittest.TestCase):
         writer: object | None = None,
         validated_page_count: int | None = None,
         delete_source_after_validation: bool = False,
+        stitching: StitchingOptions | None = None,
+        stitcher: object | None = None,
     ):
         source = root / "source.pdf"
         source.write_bytes(b"%PDF-fake")
@@ -126,6 +142,7 @@ class PdfExportServiceTests(unittest.TestCase):
                 if policy == PdfExportOverwritePolicy.ASK
                 else policy
             ),
+            stitching=stitching or StitchingOptions(),
         )
         request.destination.mkdir(exist_ok=True)
         renderer = FakeRenderer(page_count, failing_pages)
@@ -135,6 +152,7 @@ class PdfExportServiceTests(unittest.TestCase):
             output_planner=OutputPathPlanner(),
             log_writer=OperationLogWriter(LocalFileSystem()),
             logger=logging.getLogger("test.pdf-export"),
+            stitcher=stitcher,
         )
         checks = 0
 
@@ -172,6 +190,36 @@ class PdfExportServiceTests(unittest.TestCase):
             self.assertEqual(pdf.failed_pages, 1)
             self.assertFalse(pdf.is_fully_successful)
             self.assertEqual(pdf.page_results[1].status, PdfPageStatus.FAILED)
+
+    def test_stitch_failure_does_not_change_successful_page_export_status(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self._run(
+                Path(directory),
+                page_count=2,
+                stitching=StitchingOptions(enabled=True),
+                stitcher=FailingStitcher(),
+            )
+            pdf = result.pdf_results[0]
+            self.assertTrue(pdf.is_fully_successful)
+            self.assertEqual(pdf.status, PdfFileStatus.COMPLETED)
+            self.assertEqual(pdf.successful_pages, 2)
+            self.assertEqual(pdf.stitching.status, StitchingStatus.FAILED)
+            self.assertIn("simulated stitch failure", pdf.stitching.error_message)
+
+    def test_incomplete_page_export_skips_stitching(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            result, _ = self._run(
+                Path(directory),
+                page_count=2,
+                failing_pages={2},
+                stitching=StitchingOptions(enabled=True),
+                stitcher=FailingStitcher(),
+            )
+            pdf = result.pdf_results[0]
+            self.assertEqual(
+                pdf.stitching.status,
+                StitchingStatus.SKIPPED_DUE_TO_PAGE_FAILURES,
+            )
 
     def test_skip_policy_records_existing_page_as_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

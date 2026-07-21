@@ -23,6 +23,8 @@ from .pdf_export_models import (
     BatchConversionResult,
     PdfDocumentInfo,
     RenderedPage,
+    StitchingOptions,
+    StitchingResult,
 )
 from .pdf_intelligence_models import (
     PdfDocumentAnalysis,
@@ -163,6 +165,22 @@ class PageImageWriter(Protocol):
 
     def write_png(self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool) -> int:
         """Atomically write and verify a PNG, returning its byte size."""
+
+
+class PageImageStitcherPort(Protocol):
+    """Create an optional stitched PNG from ordered current-run page images."""
+
+    def stitch_pages(
+        self,
+        page_image_paths: tuple[Path, ...],
+        output_path: Path,
+        options: StitchingOptions,
+        overwrite_policy: object,
+        *,
+        progress_callback: object | None = None,
+        is_cancelled: CancellationCheck,
+    ) -> StitchingResult:
+        """Create and verify one stitched image without changing page results."""
 
 
 class PdfConversionReportExporter(Protocol):

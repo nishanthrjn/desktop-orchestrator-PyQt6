@@ -11,6 +11,7 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFrame,
@@ -22,6 +23,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSpinBox,
     QTableView,
     QTableWidget,
     QTableWidgetItem,
@@ -38,6 +40,7 @@ from app.domain.pdf_export_models import (
     BatchConversionResult,
     PdfConversionRequest,
     PdfExportProgress,
+    StitchingOptions,
     PdfValidationResult,
 )
 from app.domain.ports import PdfConversionReportExporter
@@ -170,6 +173,14 @@ class PdfPageImageExporterWidget(QWidget):
         for policy in PdfExportOverwritePolicy:
             self.overwrite_combo.addItem(policy.value, policy)
 
+        self.stitch_checkbox = QCheckBox("Create stitched image per PDF")
+        self.stitch_checkbox.setChecked(False)
+        self.stitch_spacing_spin = QSpinBox()
+        self.stitch_spacing_spin.setRange(0, 1000)
+        self.stitch_spacing_spin.setValue(20)
+        self.stitch_spacing_spin.setSuffix(" px spacing")
+        self.stitch_spacing_spin.setEnabled(False)
+
         grid.addWidget(destination_label, 0, 0)
         grid.addWidget(self.destination_edit, 1, 0, 1, 3)
         grid.addWidget(self.browse_button, 1, 3)
@@ -179,6 +190,8 @@ class PdfPageImageExporterWidget(QWidget):
         grid.addWidget(self.dpi_combo, 4, 0)
         grid.addWidget(overwrite_label, 3, 1)
         grid.addWidget(self.overwrite_combo, 4, 1, 1, 3)
+        grid.addWidget(self.stitch_checkbox, 5, 0, 1, 2)
+        grid.addWidget(self.stitch_spacing_spin, 5, 2, 1, 2)
         grid.setColumnStretch(0, 2)
         grid.setColumnStretch(1, 2)
         grid.setColumnStretch(2, 2)
@@ -249,6 +262,7 @@ class PdfPageImageExporterWidget(QWidget):
         self.convert_button.clicked.connect(self._start_export)
         self.cancel_button.clicked.connect(self.request_cancel)
         self.export_report_button.clicked.connect(self._export_report)
+        self.stitch_checkbox.toggled.connect(self.stitch_spacing_spin.setEnabled)
         self.file_table.selectionModel().selectionChanged.connect(self._render_state)
 
     def _browse_pdfs(self) -> None:
@@ -358,11 +372,13 @@ class PdfPageImageExporterWidget(QWidget):
                 Path(self.destination_edit.text().strip()),
                 selected_policy,
             )
-            existing = self._output_planner.existing_page_outputs(plans)
+            existing = list(self._output_planner.existing_page_outputs(plans))
+            if self.stitch_checkbox.isChecked():
+                existing.extend(self._output_planner.existing_stitched_outputs(plans))
             if existing:
                 answer = QMessageBox.question(
                     self,
-                    "Existing Page Images",
+                    "Existing Export Images",
                     f"{len(existing)} expected output file(s) already exist.\n\n"
                     "Choose Yes to overwrite all, No to skip all, or Cancel to stop.",
                     QMessageBox.StandardButton.Yes
@@ -387,6 +403,10 @@ class PdfPageImageExporterWidget(QWidget):
             dpi=int(self.dpi_combo.currentData()),
             selected_overwrite_policy=selected_policy,
             effective_overwrite_policy=effective_policy,
+            stitching=StitchingOptions(
+                enabled=self.stitch_checkbox.isChecked(),
+                page_spacing_px=self.stitch_spacing_spin.value(),
+            ),
         )
         self._last_result = None
         self._last_progress_pdf = None
@@ -448,6 +468,32 @@ class PdfPageImageExporterWidget(QWidget):
                         page.page_number,
                         page.error_message or page.status.value,
                     )
+            stitching = pdf_result.stitching
+            if stitching.enabled:
+                level = (
+                    MessageLevel.SUCCESS
+                    if stitching.status.value == "Success" and not stitching.warnings
+                    else MessageLevel.WARNING
+                )
+                detail = (
+                    f"Stitching {stitching.status.value}"
+                    + (
+                        f": {stitching.output_path.name}"
+                        if stitching.output_path else ""
+                    )
+                    + (
+                        f" — {stitching.error_message}"
+                        if stitching.error_message else ""
+                    )
+                )
+                self._append_log(level, pdf_result.source_pdf, None, detail)
+                for warning in stitching.warnings:
+                    self._append_log(
+                        MessageLevel.WARNING,
+                        pdf_result.source_pdf,
+                        None,
+                        f"Stitching warning: {warning}",
+                    )
         self.overall_progress.setValue(
             100 if value.cancelled_pages == 0 else value.successful_pages * 100 // max(1, value.total_declared_pages)
         )
@@ -456,6 +502,9 @@ class PdfPageImageExporterWidget(QWidget):
             f"{value.status.value}: {value.total_pdfs} PDF(s), {value.total_declared_pages} pages; "
             f"{value.successful_pages} successful, {value.skipped_pages} skipped, "
             f"{value.failed_pages} failed, {value.cancelled_pages} cancelled; "
+            f"stitched {sum(pdf.stitching.status.value == 'Success' for pdf in value.pdf_results)}, "
+            f"stitch warnings/failures "
+            f"{sum(pdf.stitching.enabled and (pdf.stitching.status.value != 'Success' or bool(pdf.stitching.warnings)) for pdf in value.pdf_results)}; "
             f"elapsed {value.elapsed_seconds:.1f}s."
         )
 
@@ -520,6 +569,10 @@ class PdfPageImageExporterWidget(QWidget):
         self.browse_button.setEnabled(not busy)
         self.dpi_combo.setEnabled(not busy)
         self.overwrite_combo.setEnabled(not busy)
+        self.stitch_checkbox.setEnabled(not busy)
+        self.stitch_spacing_spin.setEnabled(
+            not busy and self.stitch_checkbox.isChecked()
+        )
         self.convert_button.setEnabled(not busy and has_files and self._destination_writable)
         self.cancel_button.setEnabled(busy and self._operation_kind == "export")
         destination = Path(self.destination_edit.text().strip()) if self.destination_edit.text().strip() else None

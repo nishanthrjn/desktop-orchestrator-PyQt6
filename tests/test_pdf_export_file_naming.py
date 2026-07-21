@@ -14,6 +14,7 @@ from app.application.services.pdf_export_file_naming import (
     page_filename,
     page_number_width,
     sanitize_pdf_stem,
+    stitched_filename,
     ensure_source_marker,
 )
 from app.domain.enums import PdfExportOverwritePolicy
@@ -25,6 +26,11 @@ def _info(path: Path, pages: int = 1) -> PdfDocumentInfo:
 
 
 class PdfExportFileNamingTests(unittest.TestCase):
+    def test_stitched_filename_uses_sanitized_stem(self) -> None:
+        self.assertEqual(
+            stitched_filename("lecture_notes"), "lecture_notes_stitched.png"
+        )
+
     def test_sanitizes_invalid_reserved_and_trailing_characters(self) -> None:
         self.assertEqual(sanitize_pdf_stem("report: final?.pdf"), "report_final")
         self.assertEqual(sanitize_pdf_stem("CON.pdf"), "CON_pdf")

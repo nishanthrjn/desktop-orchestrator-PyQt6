@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic
@@ -20,6 +21,7 @@ from app.domain.enums import (
     PdfExportOverwritePolicy,
     PdfFileStatus,
     PdfPageStatus,
+    StitchingStatus,
 )
 from app.domain.pdf_export_models import (
     BatchConversionResult,
@@ -29,8 +31,10 @@ from app.domain.pdf_export_models import (
     PdfDocumentInfo,
     PdfExportProgress,
     RenderedPage,
+    StitchingOptions,
+    StitchingResult,
 )
-from app.domain.ports import PageImageWriter, PdfPageRenderer
+from app.domain.ports import PageImageStitcherPort, PageImageWriter, PdfPageRenderer
 from app.infrastructure.logging.operation_log_writer import OperationLogWriter
 
 PdfExportEventCallback = Callable[[PdfExportProgress], None]
@@ -47,12 +51,14 @@ class PdfExportService:
         output_planner: OutputPathPlanner,
         log_writer: OperationLogWriter,
         logger: logging.Logger,
+        stitcher: PageImageStitcherPort | None = None,
     ) -> None:
         self._renderer = renderer
         self._writer = writer
         self._output_planner = output_planner
         self._log_writer = log_writer
         self._logger = logger
+        self._stitcher = stitcher
 
     def convert(
         self,
@@ -83,7 +89,9 @@ class PdfExportService:
 
         for pdf_index, plan in enumerate(plans, start=1):
             if is_cancelled():
-                result = self._cancelled_result(plan.source, plan.output_directory)
+                result = self._cancelled_result(
+                    plan.source, plan.output_directory, request.stitching
+                )
             else:
                 result, total_pages = self._convert_pdf(
                     plan,
@@ -159,19 +167,31 @@ class PdfExportService:
             fatal_open_error = True
             page_results.extend(_failed_pages(source.path, declared_page_count, exc, message))
             self._write_log(log_file, message)
-            return (
-                _reconcile_pdf_result(
-                    source,
-                    plan.output_directory,
-                    declared_page_count,
-                    page_results,
-                    pdf_started,
-                    warnings,
-                    errors,
-                    fatal_open_error=True,
-                ),
-                total_pages,
+            failed_result = _reconcile_pdf_result(
+                source,
+                plan.output_directory,
+                declared_page_count,
+                page_results,
+                pdf_started,
+                warnings,
+                errors,
+                fatal_open_error=True,
             )
+            if request.stitching.enabled:
+                warning = "Stitched image skipped because page export was incomplete."
+                failed_result = replace(
+                    failed_result,
+                    warnings=failed_result.warnings + (warning,),
+                    stitching=StitchingResult(
+                        True, StitchingStatus.SKIPPED_DUE_TO_PAGE_FAILURES,
+                        page_spacing_px=request.stitching.page_spacing_px,
+                        normalized_page_widths=(
+                            request.stitching.normalize_page_widths
+                        ),
+                        warnings=(warning,),
+                    ),
+                )
+            return failed_result, total_pages
 
         try:
             current_stat = source.path.stat()
@@ -257,6 +277,19 @@ class PdfExportService:
             errors,
             fatal_open_error=fatal_open_error,
         )
+        result = self._apply_stitching(
+            result=result,
+            plan=plan,
+            request=request,
+            pdf_index=pdf_index,
+            total_pdfs=total_pdfs,
+            total_pages=total_pages,
+            previous_results=previous_results,
+            started_clock=started_clock,
+            log_file=log_file,
+            on_event=on_event,
+            is_cancelled=is_cancelled,
+        )
         self._write_log(
             log_file,
             f"PDF finished: source={source.path} status={result.status.value} "
@@ -264,6 +297,115 @@ class PdfExportService:
             f"failed={result.failed_pages} cancelled={result.cancelled_pages}",
         )
         return result, total_pages
+
+    def _apply_stitching(
+        self, *, result: PdfConversionResult, plan: PlannedPdfOutput,
+        request: PdfConversionRequest, pdf_index: int, total_pdfs: int,
+        total_pages: int, previous_results: list[PdfConversionResult],
+        started_clock: float, log_file: Path, on_event: PdfExportEventCallback,
+        is_cancelled: CancellationCheck,
+    ) -> PdfConversionResult:
+        options = request.stitching
+        if not options.enabled:
+            return result
+        if is_cancelled():
+            stitching = StitchingResult(
+                True, StitchingStatus.CANCELLED,
+                page_spacing_px=options.page_spacing_px,
+                normalized_page_widths=options.normalize_page_widths,
+                error_message="Stitching was cancelled.",
+            )
+            return replace(result, stitching=stitching)
+        if not result.is_fully_successful:
+            warning = "Stitched image skipped because page export was incomplete."
+            self._write_log(log_file, f"{result.source_pdf}: {warning}")
+            stitching = StitchingResult(
+                True, StitchingStatus.SKIPPED_DUE_TO_PAGE_FAILURES,
+                page_spacing_px=options.page_spacing_px,
+                normalized_page_widths=options.normalize_page_widths,
+                warnings=(warning,),
+            )
+            return replace(
+                result, stitching=stitching,
+                warnings=result.warnings + (warning,),
+            )
+        if self._stitcher is None:
+            message = "Stitching service is unavailable."
+            stitching = StitchingResult(
+                True, StitchingStatus.FAILED,
+                page_spacing_px=options.page_spacing_px,
+                normalized_page_widths=options.normalize_page_widths,
+                error_message=message,
+            )
+            return replace(
+                result, stitching=stitching,
+                warnings=result.warnings + (message,),
+            )
+        ordered_paths = tuple(
+            page.output_path
+            for page in result.page_results
+            if page.status == PdfPageStatus.SUCCESS and page.output_path is not None
+        )
+        self._write_log(
+            log_file, f"Preparing stitched image for {result.source_pdf.name}"
+        )
+
+        def progress(message: str, current: int, count: int) -> None:
+            all_pages = [
+                page for pdf in previous_results for page in pdf.page_results
+            ] + list(result.page_results)
+            on_event(PdfExportProgress(
+                level=MessageLevel.INFO,
+                activity=f"{message}: {result.source_pdf.name}",
+                current_pdf=result.source_pdf,
+                current_pdf_index=pdf_index,
+                total_pdfs=total_pdfs,
+                current_page=min(current, count),
+                current_pdf_pages=count,
+                processed_pages=len(all_pages),
+                total_pages=total_pages,
+                completed_pdfs=len(previous_results),
+                successful_pages=sum(
+                    item.status == PdfPageStatus.SUCCESS for item in all_pages
+                ),
+                skipped_pages=sum(
+                    item.status == PdfPageStatus.SKIPPED for item in all_pages
+                ),
+                failed_pages=sum(
+                    item.status == PdfPageStatus.FAILED for item in all_pages
+                ),
+                current_pdf_successful_pages=result.successful_pages,
+                current_pdf_skipped_pages=result.skipped_pages,
+                current_pdf_failed_pages=result.failed_pages,
+                elapsed_seconds=max(0.0, monotonic() - started_clock),
+                file_status=PdfFileStatus.CONVERTING,
+            ))
+
+        progress("Preparing stitched image", 0, len(ordered_paths))
+        stitching = self._stitcher.stitch_pages(
+            ordered_paths, plan.stitched_path(), options,
+            request.effective_overwrite_policy,
+            progress_callback=progress, is_cancelled=is_cancelled,
+        )
+        extra_warnings = list(stitching.warnings)
+        for warning in stitching.warnings:
+            self._write_log(
+                log_file, f"Stitching warning for {result.source_pdf}: {warning}"
+            )
+        if stitching.status == StitchingStatus.SUCCESS:
+            self._write_log(log_file, f"Saved stitched image: {stitching.output_path}")
+        elif stitching.status == StitchingStatus.SKIPPED_EXISTING:
+            self._write_log(log_file, f"Skipped existing stitched image: {plan.stitched_path()}")
+        elif stitching.status == StitchingStatus.CANCELLED:
+            self._write_log(log_file, f"Stitching cancelled: {result.source_pdf}")
+        elif stitching.status == StitchingStatus.FAILED:
+            message = f"Stitched image failed: {stitching.error_message or 'unknown error'}"
+            extra_warnings.append(message)
+            self._write_log(log_file, f"{result.source_pdf}: {message}")
+        return replace(
+            result, stitching=stitching,
+            warnings=result.warnings + tuple(extra_warnings),
+        )
 
     def _convert_page(
         self,
@@ -395,7 +537,10 @@ class PdfExportService:
             )
         )
 
-    def _cancelled_result(self, source: PdfDocumentInfo, output_directory: Path) -> PdfConversionResult:
+    def _cancelled_result(
+        self, source: PdfDocumentInfo, output_directory: Path,
+        stitching_options: StitchingOptions,
+    ) -> PdfConversionResult:
         now = datetime.now().astimezone()
         return PdfConversionResult(
             source_pdf=source.path,
@@ -407,6 +552,16 @@ class PdfExportService:
             started_at=now,
             ended_at=now,
             warnings=("Not started because batch cancellation was requested.",),
+            stitching=(
+                StitchingResult(
+                    True, StitchingStatus.CANCELLED,
+                    page_spacing_px=stitching_options.page_spacing_px,
+                    normalized_page_widths=stitching_options.normalize_page_widths,
+                    error_message="Stitching was cancelled before it started.",
+                )
+                if stitching_options.enabled
+                else StitchingResult(False, StitchingStatus.NOT_REQUESTED)
+            ),
         )
 
     def _write_log(self, log_file: Path, message: str) -> None:
@@ -546,6 +701,10 @@ def _derive_batch_status(
     results: list[PdfConversionResult],
     warnings: list[str],
 ) -> PdfBatchStatus:
+    if any(
+        result.stitching.status == StitchingStatus.CANCELLED for result in results
+    ):
+        return PdfBatchStatus.CANCELLED
     if any(result.status == PdfFileStatus.CANCELLED for result in results):
         return PdfBatchStatus.CANCELLED
     failed_pages = sum(result.failed_pages for result in results)

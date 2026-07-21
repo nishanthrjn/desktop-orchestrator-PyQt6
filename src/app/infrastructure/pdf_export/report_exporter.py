@@ -21,7 +21,7 @@ class JsonPdfConversionReportExporter:
     def _to_dict(result: BatchConversionResult) -> dict[str, object]:
         request = result.request
         return {
-            "schema_version": 1,
+            "schema_version": 2,
             "job_id": result.job_id,
             "batch_status": result.status.value,
             "batch_start_time": result.started_at.isoformat(),
@@ -55,6 +55,27 @@ class JsonPdfConversionReportExporter:
                     "failed_pages": pdf.failed_pages,
                     "cancelled_pages": pdf.cancelled_pages,
                     "page_ledger_complete": pdf.has_complete_page_ledger,
+                    "stitching_enabled": pdf.stitching.enabled,
+                    "stitching_status": pdf.stitching.status.value,
+                    "stitched_image_path": (
+                        str(pdf.stitching.output_path)
+                        if pdf.stitching.output_path else None
+                    ),
+                    "stitched_width": pdf.stitching.width,
+                    "stitched_height": pdf.stitching.height,
+                    "stitched_file_size_bytes": pdf.stitching.file_size_bytes,
+                    "estimated_stitched_pixel_count": (
+                        pdf.stitching.estimated_pixel_count
+                    ),
+                    "estimated_stitched_memory_bytes": (
+                        pdf.stitching.estimated_memory_bytes
+                    ),
+                    "page_spacing_px": pdf.stitching.page_spacing_px,
+                    "normalized_page_widths": (
+                        pdf.stitching.normalized_page_widths
+                    ),
+                    "stitching_warnings": list(pdf.stitching.warnings),
+                    "stitching_error_message": pdf.stitching.error_message,
                     "expected_page_numbers": list(range(1, pdf.declared_page_count + 1)),
                     "output_files_created_during_run": [
                         str(path) for path in pdf.output_files_created_during_run

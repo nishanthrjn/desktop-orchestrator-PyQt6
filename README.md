@@ -152,6 +152,26 @@ uploaded.
 4. Select an overwrite policy and click **Convert**.
 5. Review per-file/page status and export the final UTF-8 JSON report.
 
+Enable **Create stitched image per PDF** to add a vertical, white-background
+PNG after all page images for a PDF complete successfully. Narrower pages are
+scaled to the widest page without changing aspect ratio, and the configurable
+spacing defaults to 20 pixels. The output is:
+
+```text
+PdfFileName/PdfFileName_stitched.png
+```
+
+Stitching uses only successful page images recorded by the current run, in
+page-number order. If any page failed, was skipped, or was cancelled, stitching
+is skipped rather than mixing current output with older files. Stitch status is
+reported separately, so a stitching failure never changes a successful page
+ledger into failed page exports.
+
+The exporter estimates stitched dimensions and uncompressed memory before
+allocating the combined canvas. It warns above 200 million pixels and refuses
+outputs above the 400-million-pixel safety limit. Existing stitched files obey
+the same Ask, Overwrite, Skip, or unique-folder policy as page images.
+
 The default output layout is:
 
 ```text
@@ -444,6 +464,8 @@ The UI surfaces the active operation log path while work is in progress so suppo
 - A runtime environment must have `PyQt6` installed to launch the desktop UI.
 - PDFium rendering is deliberately sequential because PDFium calls are not thread-safe.
 - Pages above the exporter bitmap safety limit are reported as failed rather than risking uncontrolled memory allocation.
+- Very tall stitched images can exceed PNG viewer limits or available memory;
+  reduce source DPI, split the PDF, or leave stitching disabled.
 - PDF Intelligence table export is conservative and writes CSV only when
   PyMuPDF returns at least two meaningful rows and columns.
 - OCR quality and supported languages depend on the local Tesseract installation.
