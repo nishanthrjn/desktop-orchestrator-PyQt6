@@ -65,6 +65,12 @@ from app.presentation.widgets.pdf2md_widget import Pdf2MdWidget
 from app.presentation.widgets.pdf_page_image_exporter_widget import PdfPageImageExporterWidget
 from app.presentation.widgets.pdf_intelligence_widget import PdfIntelligenceWidget
 from app.presentation.widgets.jupyter_notebook_extractor_widget import JupyterNotebookExtractorWidget
+from app.presentation.widgets.presentation_exporter_widget import PresentationExporterWidget
+from app.application.services.presentation_output_planner import PresentationOutputPlanner
+from app.application.services.presentation_export_service import PresentationExportService
+from app.application.use_cases.run_presentation_export import RunPresentationExportUseCase
+from app.infrastructure.presentation_export.libreoffice import LibreOfficeDetector, LibreOfficePresentationConverter
+from app.infrastructure.presentation_export.report_exporter import PresentationReportExporter
 from app.presentation.widgets.project_structure_generator_widget import ProjectStructureGeneratorWidget
 from app.presentation.windows.main_window import MainWindow
 
@@ -233,6 +239,29 @@ def build_application() -> tuple[QApplication, MainWindow]:
         logger=logger,
     )
 
+    presentation_detector = LibreOfficeDetector()
+    presentation_planner = PresentationOutputPlanner()
+    presentation_reporter = PresentationReportExporter()
+    presentation_service = PresentationExportService(
+        converter=LibreOfficePresentationConverter(presentation_detector),
+        pdf_renderer=pdf_export_renderer,
+        pdf_export_service=pdf_export_service,
+        planner=presentation_planner,
+        reporter=presentation_reporter,
+        log_writer=operation_log_writer,
+        logger=logger,
+    )
+    presentation_exporter_widget = PresentationExporterWidget(
+        run_use_case=RunPresentationExportUseCase(
+            presentation_service, active_operations, log_paths, logger
+        ),
+        cancel_use_case=cancel_active_operation,
+        detector=presentation_detector,
+        planner=presentation_planner,
+        reporter=presentation_reporter,
+        logger=logger,
+    )
+
     window = MainWindow(
         validator=validator,
         delete_validator=delete_validator,
@@ -247,6 +276,7 @@ def build_application() -> tuple[QApplication, MainWindow]:
         pdf_export_widget=pdf_export_widget,
         pdf_intelligence_widget=pdf_intelligence_widget,
         jupyter_extractor_widget=jupyter_extractor_widget,
+        presentation_exporter_widget=presentation_exporter_widget,
         logger=logger,
     )
     return qt_app, window

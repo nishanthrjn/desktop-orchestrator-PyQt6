@@ -497,3 +497,40 @@ must also include the PDFium and bundled third-party dependency notices shipped
 with the selected wheel. PyMuPDF, used only by the optional PDF-to-Markdown
 feature, is offered under AGPL or commercial terms; distributors should review
 the applicable license for their packaging model.
+
+## PPTX to PDF/Image Exporter
+
+The **PPTX to PDF/Image Exporter** tab converts `.pptx` files to PDF with
+LibreOffice, then reuses the PDF Page Image Exporter to render every page as
+PNG. Processing is local-only; presentation, PDF, and image content is never
+uploaded.
+
+Install LibreOffice on Windows and either put `soffice.exe` on `PATH` or browse
+to it in the tab (typically
+`C:\Program Files\LibreOffice\program\soffice.exe`). Use **Test Backend** before
+converting. Select PPTX files, a writable destination, DPI, overwrite behavior,
+whether to keep the PDF, and optional stitched-image generation.
+
+Outputs are isolated per presentation, with deterministic suffixes for
+same-named inputs:
+
+```text
+destination/presentation/
+  pdf/presentation.pdf
+  images/presentation/*.png
+  reports/presentation_report.json
+```
+
+A batch report named `pptx-export-report-<job>.json` is also written. Full
+success requires a non-empty PDF with at least one page and a reconciled,
+non-empty PNG for every expected page. Skipped, missing, and failed pages remain
+visible as warnings or failures. Cancellation preserves completed outputs and
+cleans safe temporary conversion files.
+
+If LibreOffice is not found, browse directly to `soffice.exe`. For a timeout or
+missing PDF, inspect the report and job log for the captured exit code, stdout,
+and stderr. Run focused tests with:
+
+```powershell
+.\venv\Scripts\python.exe -m unittest tests.test_presentation_validation_backend tests.test_presentation_output_planner tests.test_presentation_export_service tests.test_presentation_export_use_case -v
+```

@@ -35,6 +35,9 @@ from .jupyter_extractor_models import (
     NotebookAnalysis,
     NotebookSource,
 )
+from .presentation_export_models import (
+    BackendInfo, PresentationOptions, PresentationToPdfResult,
+)
 
 EventCallback = Callable[[CopyProgressEvent], None]
 DeleteEventCallback = Callable[[DeleteProgressEvent], None]
@@ -283,3 +286,16 @@ class NotebookReportExporterPort(Protocol):
         self, result: BatchNotebookExtractionResult, destination: Path
     ) -> Path:
         """Atomically export a UTF-8 JSON report."""
+
+
+class PresentationToPdfConverterPort(Protocol):
+    """Local presentation conversion backend."""
+
+    def get_backend_info(self, configured_path: Path | None = None) -> BackendInfo:
+        """Return availability and backend identity."""
+
+    def convert_to_pdf(
+        self, input_pptx: Path, output_dir: Path,
+        options: PresentationOptions, *, is_cancelled: CancellationCheck,
+    ) -> PresentationToPdfResult:
+        """Convert one presentation without shell evaluation or network access."""
