@@ -19,14 +19,24 @@ class LibreOfficeDetector:
     def detect(self, configured_path: Path | None = None) -> BackendInfo:
         candidates: list[Path] = []
         if configured_path:
-            candidates.append(Path(configured_path))
-        located = shutil.which("soffice") or shutil.which("soffice.exe")
+            candidates.extend(_windows_console_candidates(Path(configured_path)))
+        located = (
+            shutil.which("soffice.com")
+            or shutil.which("soffice")
+            or shutil.which("soffice.exe")
+        )
         if located:
-            candidates.append(Path(located))
+            candidates.extend(_windows_console_candidates(Path(located)))
         for root in (os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)")):
             if root:
-                candidates.append(Path(root) / "LibreOffice" / "program" / "soffice.exe")
+                program = Path(root) / "LibreOffice" / "program"
+                candidates.extend((program / "soffice.com", program / "soffice.exe"))
+        checked: set[str] = set()
         for candidate in candidates:
+            key = os.path.normcase(str(candidate.resolve(strict=False)))
+            if key in checked:
+                continue
+            checked.add(key)
             if candidate.is_file():
                 version = self._version(candidate)
                 return BackendInfo(True, executable=candidate.resolve(), version=version,
@@ -64,10 +74,15 @@ class LibreOfficePresentationConverter:
         if final.exists() and options.effective_overwrite_policy == PdfExportOverwritePolicy.SKIP:
             if final.stat().st_size > 0:
                 return PresentationToPdfResult(True, final, stdout="Existing PDF reused by Skip policy.")
-        work = Path(tempfile.mkdtemp(prefix=".lo-convert-", dir=output_dir))
-        command = build_libreoffice_command(backend.executable, input_pptx, work)
+        work: Path | None = None
+        staged: Path | None = None
         process: subprocess.Popen[str] | None = None
         try:
+            # LibreOffice is not consistently long-path aware on Windows. Keeping
+            # its profile and generated filename below the system temp root avoids
+            # native crashes for presentations with long names/output folders.
+            work = Path(tempfile.mkdtemp(prefix="pptx-lo-"))
+            command = build_libreoffice_command(backend.executable, input_pptx, work)
             process = subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, shell=False, creationflags=_NO_WINDOW,
@@ -94,23 +109,34 @@ class LibreOfficePresentationConverter:
             if process.returncode != 0:
                 return PresentationToPdfResult(False, exit_code=process.returncode,
                                                stdout=stdout, stderr=stderr,
-                                               error_message="LibreOffice returned a non-zero exit code.")
+                                               error_message=_exit_failure_message(process.returncode))
             if not generated.is_file() or generated.stat().st_size <= 0:
                 return PresentationToPdfResult(False, exit_code=process.returncode,
                                                stdout=stdout, stderr=stderr,
                                                error_message="LibreOffice did not create a non-empty PDF.")
             if final.exists():
-                if options.effective_overwrite_policy == PdfExportOverwritePolicy.OVERWRITE:
-                    os.replace(generated, final)
-                else:
+                if options.effective_overwrite_policy != PdfExportOverwritePolicy.OVERWRITE:
                     return PresentationToPdfResult(False, error_message="Generated PDF already exists.")
-            else:
-                os.replace(generated, final)
+            descriptor, staged_name = tempfile.mkstemp(
+                prefix=".pptx-pdf-", suffix=".tmp", dir=output_dir
+            )
+            os.close(descriptor)
+            staged = Path(staged_name)
+            shutil.copyfile(generated, staged)
+            if staged.stat().st_size != generated.stat().st_size:
+                raise OSError("Staged PDF verification failed.")
+            # The staged file is on the destination volume, so replacement is
+            # atomic even when the LibreOffice work directory is on another drive.
+            os.replace(staged, final)
+            staged = None
             return PresentationToPdfResult(True, final, process.returncode, stdout, stderr)
         except OSError as exc:
             return PresentationToPdfResult(False, error_message=f"Could not run LibreOffice: {exc}")
         finally:
-            shutil.rmtree(work, ignore_errors=True)
+            if staged is not None:
+                staged.unlink(missing_ok=True)
+            if work is not None:
+                shutil.rmtree(work, ignore_errors=True)
 
 
 def build_libreoffice_command(executable: Path, input_pptx: Path, output_dir: Path) -> list[str]:
@@ -122,6 +148,25 @@ def build_libreoffice_command(executable: Path, input_pptx: Path, output_dir: Pa
         "--convert-to", "pdf", "--outdir", str(output_dir),
         str(input_pptx),
     ]
+
+
+def _windows_console_candidates(candidate: Path) -> tuple[Path, ...]:
+    if candidate.name.lower() == "soffice.exe":
+        console = candidate.with_suffix(".com")
+        if console.is_file():
+            return console, candidate
+    return (candidate,)
+
+
+def _exit_failure_message(exit_code: int) -> str:
+    unsigned = exit_code & 0xFFFFFFFF
+    detail = f"{exit_code} (0x{unsigned:08X})"
+    if unsigned == 0xC0000409:
+        return (
+            f"LibreOffice terminated unexpectedly with exit code {detail}. "
+            "Retry after updating or repairing LibreOffice."
+        )
+    return f"LibreOffice returned a non-zero exit code: {detail}."
 
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)

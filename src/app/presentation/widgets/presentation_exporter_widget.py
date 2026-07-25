@@ -94,7 +94,7 @@ class PresentationExporterWidget(QWidget):
         path = Path(self.destination.text());
         if path.is_dir(): QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
     def _browse_backend(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Select soffice executable", "", "Executable (*.exe);;All files (*)");
+        path, _ = QFileDialog.getOpenFileName(self, "Select soffice executable", "", "LibreOffice launcher (soffice.com soffice.exe);;All files (*)");
         if path: self.soffice.setText(path); self._refresh_backend()
     def _refresh_backend(self) -> None:
         configured = Path(self.soffice.text()) if self.soffice.text().strip() else None

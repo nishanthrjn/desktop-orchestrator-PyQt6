@@ -44,6 +44,16 @@ class PresentationValidationBackendTests(unittest.TestCase):
             self.assertIsInstance(command, list); self.assertNotIn("shell", " ".join(command))
             self.assertEqual(command[-1], "unsafe name.pptx")
 
+    def test_detector_prefers_console_launcher_next_to_configured_executable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "soffice.exe"; executable.write_bytes(b"")
+            console = root / "soffice.com"; console.write_bytes(b"")
+            with patch.object(LibreOfficeDetector, "_version", return_value="26.2"):
+                info = LibreOfficeDetector().detect(executable)
+            self.assertEqual(info.executable, console.resolve())
+            self.assertEqual(info.version, "26.2")
+
     def test_converter_reports_missing_backend_without_starting_subprocess(self) -> None:
         detector = LibreOfficeDetector()
         with patch.object(detector, "detect", return_value=BackendInfo(False, message="missing")):
@@ -105,6 +115,35 @@ class PresentationValidationBackendTests(unittest.TestCase):
             )
         self.assertTrue(result.cancelled)
         self.assertTrue(Process.terminated)
+
+    def test_converter_uses_short_external_workdir_and_stages_final_pdf(self) -> None:
+        class Detector:
+            def detect(self, configured_path=None):
+                return BackendInfo(True, executable=Path("soffice.com"), version="test")
+
+        work_directories: list[Path] = []
+
+        class Process:
+            returncode = 0
+            def __init__(self, command, **kwargs):
+                work = Path(command[command.index("--outdir") + 1])
+                work_directories.append(work)
+                (work / "deck.pdf").write_bytes(b"%PDF-generated")
+            def poll(self): return self.returncode
+            def communicate(self): return ("converted", "")
+
+        with tempfile.TemporaryDirectory() as directory, patch(
+            "app.infrastructure.presentation_export.libreoffice.subprocess.Popen", Process
+        ):
+            root = Path(directory); source = root / "deck.pptx"; source.write_bytes(b"pptx")
+            output = root / "a-very-long-presentation-output-name" / "pdf"
+            result = LibreOfficePresentationConverter(Detector()).convert_to_pdf(
+                source, output, PresentationOptions(), is_cancelled=lambda: False,
+            )
+            self.assertTrue(result.success)
+            self.assertEqual(result.pdf_path.read_bytes(), b"%PDF-generated")
+            self.assertNotEqual(work_directories[0].parent, output)
+            self.assertEqual(list(output.glob(".pptx-pdf-*.tmp")), [])
 
 
 if __name__ == "__main__": unittest.main()

@@ -147,10 +147,22 @@ class PageImageStitcher:
                     canvas.close()
                 if is_cancelled():  # type: ignore[operator]
                     return self._cancelled(options, width, height, pixels, memory, warnings)
-                with Image.open(temporary) as stitched:
-                    if stitched.format != "PNG" or stitched.size != (width, height):
-                        raise OSError("Stitched PNG verification failed.")
-                    stitched.verify()
+                # This file was just produced by this process and was already
+                # bounded by our stricter explicit pixel/memory preflight. Pillow's
+                # lower global decompression-bomb threshold would otherwise reject
+                # valid large stitched outputs while reopening them for verification.
+                previous_limit = Image.MAX_IMAGE_PIXELS
+                try:
+                    if previous_limit is not None:
+                        Image.MAX_IMAGE_PIXELS = max(
+                            previous_limit, options.max_pixel_threshold
+                        )
+                    with Image.open(temporary) as stitched:
+                        if stitched.format != "PNG" or stitched.size != (width, height):
+                            raise OSError("Stitched PNG verification failed.")
+                        stitched.verify()
+                finally:
+                    Image.MAX_IMAGE_PIXELS = previous_limit
                 if overwrite_policy == PdfExportOverwritePolicy.OVERWRITE:
                     os.replace(temporary, output_path)
                 else:

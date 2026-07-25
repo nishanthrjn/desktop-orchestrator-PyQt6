@@ -145,6 +145,30 @@ class PageImageStitcherTests(unittest.TestCase):
             self.assertEqual(failed.status, StitchingStatus.FAILED)
             self.assertFalse((root / "failed.png").exists())
 
+    def test_generated_output_uses_configured_limit_during_verification(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            paths = tuple(root / f"page_{index}.png" for index in range(3))
+            for path in paths:
+                _image(path, (5, 5), "white")
+            original_limit = Image.MAX_IMAGE_PIXELS
+            try:
+                # Each source is below this Pillow limit, but the combined image
+                # exceeds Pillow's hard 2x threshold while remaining below ours.
+                Image.MAX_IMAGE_PIXELS = 30
+                result = PageImageStitcher().stitch_pages(
+                    paths, root / "stitched.png",
+                    StitchingOptions(
+                        enabled=True, page_spacing_px=0,
+                        warn_pixel_threshold=70, max_pixel_threshold=100,
+                    ),
+                    PdfExportOverwritePolicy.SKIP,
+                )
+                self.assertEqual(result.status, StitchingStatus.SUCCESS)
+                self.assertEqual(Image.MAX_IMAGE_PIXELS, 30)
+            finally:
+                Image.MAX_IMAGE_PIXELS = original_limit
+
 
 if __name__ == "__main__":
     unittest.main()
