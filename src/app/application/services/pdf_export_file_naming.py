@@ -12,7 +12,7 @@ from pathlib import Path
 
 from app.domain.enums import PdfExportOverwritePolicy
 from app.domain.errors import PdfExportError
-from app.domain.pdf_export_models import PdfDocumentInfo
+from app.domain.pdf_export_models import ImageOutputFormat, PdfDocumentInfo
 
 _INVALID_WINDOWS_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _REPEATED_UNDERSCORES = re.compile(r"_+")
@@ -50,17 +50,23 @@ def page_number_width(total_pages: int) -> int:
     return max(3, len(str(total_pages)))
 
 
-def page_filename(sanitized_stem: str, page_number: int, total_pages: int) -> str:
+def page_filename(
+    sanitized_stem: str, page_number: int, total_pages: int,
+    image_format: ImageOutputFormat = ImageOutputFormat.PNG,
+) -> str:
     if page_number < 1 or page_number > total_pages:
         raise ValueError("page_number must be within the document page range")
     width = page_number_width(total_pages)
-    return f"{sanitized_stem}_page_{page_number:0{width}d}.png"
+    return f"{sanitized_stem}_page_{page_number:0{width}d}{image_format.extension}"
 
 
-def stitched_filename(sanitized_stem: str) -> str:
+def stitched_filename(
+    sanitized_stem: str,
+    image_format: ImageOutputFormat = ImageOutputFormat.PNG,
+) -> str:
     if not sanitized_stem:
         raise ValueError("sanitized_stem must not be empty")
-    return f"{sanitized_stem}_stitched.png"
+    return f"{sanitized_stem}_stitched{image_format.extension}"
 
 
 def canonical_path_key(path: Path) -> str:
@@ -82,13 +88,18 @@ class PlannedPdfOutput:
     source: PdfDocumentInfo
     sanitized_stem: str
     output_directory: Path
+    image_format: ImageOutputFormat = ImageOutputFormat.PNG
 
     def page_path(self, page_number: int, total_pages: int | None = None) -> Path:
         count = total_pages if total_pages is not None else self.source.page_count
-        return self.output_directory / page_filename(self.sanitized_stem, page_number, count)
+        return self.output_directory / page_filename(
+            self.sanitized_stem, page_number, count, self.image_format
+        )
 
     def stitched_path(self) -> Path:
-        return self.output_directory / stitched_filename(self.sanitized_stem)
+        return self.output_directory / stitched_filename(
+            self.sanitized_stem, self.image_format
+        )
 
 
 class OutputPathPlanner:
@@ -99,6 +110,7 @@ class OutputPathPlanner:
         sources: tuple[PdfDocumentInfo, ...],
         destination: Path,
         policy: PdfExportOverwritePolicy,
+        image_format: ImageOutputFormat = ImageOutputFormat.PNG,
     ) -> tuple[PlannedPdfOutput, ...]:
         destination = Path(destination).resolve()
         allocated: set[str] = set()
@@ -126,6 +138,7 @@ class OutputPathPlanner:
                     source=source,
                     sanitized_stem=stem,
                     output_directory=output_directory,
+                    image_format=image_format,
                 )
             )
 

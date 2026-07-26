@@ -21,13 +21,18 @@ class JsonPdfConversionReportExporter:
     def _to_dict(result: BatchConversionResult) -> dict[str, object]:
         request = result.request
         return {
-            "schema_version": 2,
+            "schema_version": 3,
             "job_id": result.job_id,
             "batch_status": result.status.value,
             "batch_start_time": result.started_at.isoformat(),
             "batch_end_time": result.ended_at.isoformat(),
             "elapsed_seconds": result.elapsed_seconds,
             "dpi": request.dpi,
+            "image_format": request.image_format.value,
+            "image_extension": request.image_format.extension,
+            "lossless": True,
+            "png_compression_enabled": request.compression.enabled,
+            "png_compression_level": request.compression.compression_level,
             "selected_overwrite_policy": request.selected_overwrite_policy.value,
             "effective_overwrite_policy": request.effective_overwrite_policy.value,
             "destination_folder": str(request.destination),

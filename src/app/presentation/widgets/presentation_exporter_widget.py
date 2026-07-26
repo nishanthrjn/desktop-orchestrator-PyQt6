@@ -18,6 +18,7 @@ from app.domain.enums import PdfExportOverwritePolicy
 from app.domain.presentation_export_models import (
     PresentationBatchResult, PresentationOptions, PresentationProgress, PresentationRequest,
 )
+from app.domain.pdf_export_models import ImageOutputFormat
 from app.presentation.models.presentation_export_table_model import PresentationExportTableModel
 from app.presentation.widgets.pdf_drop_area import LocalFileDropArea
 from app.presentation.workers.presentation_export_worker import (
@@ -57,8 +58,8 @@ class PresentationExporterWidget(QWidget):
         self.table = QTableView(); self.table.setModel(self._model); self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows); self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents); self.table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch); self.table.setMinimumHeight(190); layout.addWidget(self.table)
         form = QFormLayout(); destrow = QHBoxLayout(); self.destination = QLineEdit(); self.browse_dest = QPushButton("Browse"); self.open_dest = QPushButton("Open Destination"); destrow.addWidget(self.destination); destrow.addWidget(self.browse_dest); destrow.addWidget(self.open_dest); form.addRow("Destination", destrow)
-        options = QHBoxLayout(); self.dpi = QComboBox(); [self.dpi.addItem(str(value), value) for value in (150, 200, 300)]; self.dpi.setCurrentIndex(1); self.policy = QComboBox(); [self.policy.addItem(item.value, item) for item in PdfExportOverwritePolicy]; self.keep_pdf = QCheckBox("Keep generated PDF"); self.keep_pdf.setChecked(True); self.stitch = QCheckBox("Create stitched image per presentation")
-        for item in (self.dpi, self.policy, self.keep_pdf, self.stitch): options.addWidget(item)
+        options = QHBoxLayout(); self.dpi = QComboBox(); [self.dpi.addItem(str(value), value) for value in (150, 200, 300)]; self.dpi.setCurrentIndex(1); self.policy = QComboBox(); [self.policy.addItem(item.value, item) for item in PdfExportOverwritePolicy]; self.format = QComboBox(); [self.format.addItem(item.value, item) for item in ImageOutputFormat]; self.keep_pdf = QCheckBox("Keep generated PDF"); self.keep_pdf.setChecked(True); self.compress = QCheckBox("Compress PNG images"); self.compress.setToolTip("Maximum lossless PNG compression; smaller files, slower encoding."); self.stitch = QCheckBox("Create stitched image per presentation")
+        for item in (self.dpi, self.policy, self.format, self.keep_pdf, self.compress, self.stitch): options.addWidget(item)
         form.addRow("Options", options)
         backendrow = QHBoxLayout(); self.backend = QLabel(); self.soffice = QLineEdit(); self.soffice.setPlaceholderText("Optional soffice.exe path"); self.browse_soffice = QPushButton("Browse LibreOffice"); self.test_backend = QPushButton("Test Backend"); backendrow.addWidget(self.soffice); backendrow.addWidget(self.browse_soffice); backendrow.addWidget(self.test_backend); form.addRow(self.backend, backendrow); layout.addLayout(form)
         actions = QHBoxLayout(); self.convert = QPushButton("Convert"); self.cancel = QPushButton("Cancel"); self.export_report = QPushButton("Export Report")
@@ -68,7 +69,7 @@ class PresentationExporterWidget(QWidget):
         for item in (self.progress, self.activity, self.summary, self.log): layout.addWidget(item)
 
     def _connect(self) -> None:
-        self.add.clicked.connect(self._browse_files); self.remove.clicked.connect(self._remove_selected); self.clear.clicked.connect(self._clear_sources); self.drop.paths_dropped.connect(self._validate_paths); self.browse_dest.clicked.connect(self._browse_destination); self.open_dest.clicked.connect(self._open_destination); self.browse_soffice.clicked.connect(self._browse_backend); self.test_backend.clicked.connect(self._refresh_backend); self.convert.clicked.connect(self._start); self.cancel.clicked.connect(self.request_cancel); self.export_report.clicked.connect(self._export_report); self.destination.textChanged.connect(lambda: self._render()); self.soffice.textEdited.connect(self._backend_path_edited); self.table.selectionModel().selectionChanged.connect(lambda: self._render())
+        self.add.clicked.connect(self._browse_files); self.remove.clicked.connect(self._remove_selected); self.clear.clicked.connect(self._clear_sources); self.drop.paths_dropped.connect(self._validate_paths); self.browse_dest.clicked.connect(self._browse_destination); self.open_dest.clicked.connect(self._open_destination); self.browse_soffice.clicked.connect(self._browse_backend); self.test_backend.clicked.connect(self._refresh_backend); self.convert.clicked.connect(self._start); self.cancel.clicked.connect(self.request_cancel); self.export_report.clicked.connect(self._export_report); self.destination.textChanged.connect(lambda: self._render()); self.soffice.textEdited.connect(self._backend_path_edited); self.format.currentIndexChanged.connect(self._render); self.table.selectionModel().selectionChanged.connect(lambda: self._render())
 
     def _remove_selected(self) -> None:
         self._model.remove_rows([item.row() for item in self.table.selectionModel().selectedRows()]); self._render()
@@ -105,6 +106,9 @@ class PresentationExporterWidget(QWidget):
         self._backend_info = info; self.backend.setText(info.message); self.backend.setStyleSheet("color: #8be0b4;" if info.available else "color: #ffb3b3;"); self._render()
     def _start(self) -> None:
         destination = Path(self.destination.text().strip()); selected = self.policy.currentData(); effective = selected
+        image_format = self.format.currentData()
+        if not isinstance(image_format, ImageOutputFormat):
+            image_format = ImageOutputFormat.PNG
         plans = self._planner.plan(self._model.sources(), destination, selected)
         if selected == PdfExportOverwritePolicy.ASK:
             if any(plan.root.exists() for plan in plans):
@@ -112,7 +116,21 @@ class PresentationExporterWidget(QWidget):
                 if answer == QMessageBox.StandardButton.Cancel: return
                 effective = PdfExportOverwritePolicy.OVERWRITE if answer == QMessageBox.StandardButton.Yes else PdfExportOverwritePolicy.SKIP
             else: effective = PdfExportOverwritePolicy.SKIP
-        request = PresentationRequest(self._model.sources(), destination.resolve(), PresentationOptions(int(self.dpi.currentData()), selected, effective, self.keep_pdf.isChecked(), self.stitch.isChecked(), Path(self.soffice.text()) if self.soffice.text().strip() else None))
+        request = PresentationRequest(
+            self._model.sources(), destination.resolve(), PresentationOptions(
+                dpi=int(self.dpi.currentData()),
+                selected_overwrite_policy=selected,
+                effective_overwrite_policy=effective,
+                keep_generated_pdf=self.keep_pdf.isChecked(),
+                create_stitched_image=self.stitch.isChecked(),
+                soffice_path=Path(self.soffice.text()) if self.soffice.text().strip() else None,
+                compress_images=(
+                    image_format is ImageOutputFormat.PNG
+                    and self.compress.isChecked()
+                ),
+                image_format=image_format,
+            )
+        )
         worker = PresentationExportWorker(self._run, request); worker.progress.connect(self._progressed); worker.completed.connect(self._completed); self._start_worker(worker, "convert")
     def _progressed(self, event: object) -> None:
         if isinstance(event, PresentationProgress): self._model.update_progress(event); self.progress.setValue(event.overall_percent); self.activity.setText(event.activity); self._append_log(event.activity)
@@ -139,5 +157,6 @@ class PresentationExporterWidget(QWidget):
         self.log.appendPlainText(f"[{datetime.now().astimezone().strftime('%H:%M:%S')}] {message}")
     def _render(self) -> None:
         busy = self.is_busy; has = self._model.rowCount() > 0; destination = Path(self.destination.text()) if self.destination.text().strip() else None; backend = self._backend_info
-        for item in (self.add, self.remove, self.clear, self.drop, self.destination, self.browse_dest, self.dpi, self.policy, self.keep_pdf, self.stitch, self.soffice, self.browse_soffice, self.test_backend): item.setEnabled(not busy)
+        for item in (self.add, self.remove, self.clear, self.drop, self.destination, self.browse_dest, self.dpi, self.policy, self.format, self.keep_pdf, self.stitch, self.soffice, self.browse_soffice, self.test_backend): item.setEnabled(not busy)
+        self.compress.setEnabled(not busy and self.format.currentData() is ImageOutputFormat.PNG)
         self.convert.setEnabled(not busy and has and bool(destination and destination.is_dir()) and bool(backend and backend.available)); self.cancel.setEnabled(busy and self._operation == "convert"); self.open_dest.setEnabled(not busy and bool(destination and destination.is_dir())); self.export_report.setEnabled(not busy and self._last_result is not None)

@@ -10,7 +10,10 @@ from time import monotonic
 
 from app.application.services.presentation_output_planner import PresentationOutputPlanner
 from app.domain.enums import PdfExportOverwritePolicy, StitchingStatus
-from app.domain.pdf_export_models import PdfConversionRequest, PdfDocumentInfo, StitchingOptions
+from app.domain.pdf_export_models import (
+    ImageOutputFormat, PdfConversionRequest, PdfDocumentInfo,
+    PngCompressionOptions, StitchingOptions,
+)
 from app.domain.presentation_export_models import (
     PresentationBatchResult, PresentationProgress, PresentationRequest,
     PresentationResult, PresentationStage, PresentationStatus,
@@ -90,6 +93,13 @@ class PresentationExportService:
                     request.options.selected_overwrite_policy,
                     request.options.effective_overwrite_policy,
                     StitchingOptions(enabled=request.options.create_stitched_image),
+                    PngCompressionOptions(
+                        enabled=(
+                            request.options.compress_images
+                            and request.options.image_format is ImageOutputFormat.PNG
+                        )
+                    ),
+                    request.options.image_format,
                 )
                 plan.images_destination.mkdir(parents=True, exist_ok=True)
 

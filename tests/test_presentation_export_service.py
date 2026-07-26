@@ -12,7 +12,7 @@ from app.application.services.presentation_export_service import PresentationExp
 from app.application.services.presentation_output_planner import PresentationOutputPlanner
 from app.domain.enums import PdfBatchStatus, PdfExportOverwritePolicy, PdfFileStatus, PdfPageStatus
 from app.domain.pdf_export_models import (
-    BatchConversionResult, PageConversionResult, PdfConversionResult,
+    BatchConversionResult, ImageOutputFormat, PageConversionResult, PdfConversionResult,
 )
 from app.domain.presentation_export_models import (
     BackendInfo, PresentationOptions, PresentationRequest, PresentationStatus,
@@ -51,9 +51,9 @@ class Renderer:
 
 
 class FakePdfExport:
-    def __init__(self) -> None: self.called = False
+    def __init__(self) -> None: self.called = False; self.request = None
     def convert(self, request, **kwargs):
-        self.called = True; now = datetime.now().astimezone(); folder = request.destination / "deck"; folder.mkdir(parents=True, exist_ok=True)
+        self.called = True; self.request = request; now = datetime.now().astimezone(); folder = request.destination / "deck"; folder.mkdir(parents=True, exist_ok=True)
         pages = []
         for number in (1, 2):
             path = folder / f"deck_page_{number:03d}.png"; path.write_bytes(b"png")
@@ -76,9 +76,13 @@ class PresentationExportServiceTests(unittest.TestCase):
                 selected_overwrite_policy=PdfExportOverwritePolicy.SKIP,
                 effective_overwrite_policy=PdfExportOverwritePolicy.SKIP,
                 keep_generated_pdf=False,
+                compress_images=True,
+                image_format=ImageOutputFormat.WEBP_LOSSLESS,
             ))
             result = self.service(FakeConverter(), pdf).run(request, job_id="job", log_file=root / "job.log", on_event=lambda e: None, is_cancelled=lambda: False)
             self.assertTrue(pdf.called); self.assertEqual(result.results[0].status, PresentationStatus.COMPLETED)
+            self.assertFalse(pdf.request.compression.enabled)
+            self.assertEqual(pdf.request.image_format, ImageOutputFormat.WEBP_LOSSLESS)
             self.assertIsNone(result.results[0].generated_pdf_path); self.assertEqual(result.results[0].successful_images, 2)
             self.assertTrue(result.report_path.is_file())
             report = json.loads(result.report_path.read_text(encoding="utf-8"))

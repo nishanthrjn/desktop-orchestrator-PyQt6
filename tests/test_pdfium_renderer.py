@@ -5,6 +5,7 @@ import tempfile
 import unittest
 import logging
 from pathlib import Path
+from PIL import Image, features
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
@@ -12,11 +13,14 @@ from app.domain.errors import PdfValidationError
 from app.application.services.pdf_export_file_naming import OutputPathPlanner
 from app.application.services.pdf_export_service import PdfExportService
 from app.domain.enums import PdfBatchStatus, PdfExportOverwritePolicy
-from app.domain.pdf_export_models import PdfConversionRequest
+from app.domain.pdf_export_models import (
+    ImageOutputFormat, PdfConversionRequest, StitchingOptions,
+)
 from app.infrastructure.filesystem.local_filesystem import LocalFileSystem
 from app.infrastructure.logging.operation_log_writer import OperationLogWriter
 from app.infrastructure.pdf_export.page_image_writer import AtomicPngWriter
 from app.infrastructure.pdf_export.pdfium_renderer import PdfiumPageRenderer
+from app.infrastructure.pdf_export.page_image_stitcher import PageImageStitcher
 
 try:
     import pypdfium2 as pdfium
@@ -138,6 +142,42 @@ class PdfiumRendererIntegrationTests(unittest.TestCase):
             self.assertEqual(result.successful_pages, 3)
             self.assertTrue(result.pdf_results[0].has_complete_page_ledger)
             self.assertTrue(all(page.output_path and page.output_path.exists() for page in result.pdf_results[0].page_results))
+
+    @unittest.skipUnless(features.check("webp"), "Pillow WebP support is unavailable")
+    def test_real_service_exports_lossless_webp_pages_and_stitch(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); source = root / "webp.pdf"
+            document = pdfium.PdfDocument.new()
+            for _ in range(2):
+                page = document.new_page(200, 200); page.close()
+            document.save(source); document.close()
+            renderer = PdfiumPageRenderer(); info = renderer.get_document_info(source)
+            output = root / "out"; output.mkdir()
+            service = PdfExportService(
+                renderer=renderer, writer=AtomicPngWriter(),
+                output_planner=OutputPathPlanner(),
+                log_writer=OperationLogWriter(LocalFileSystem()),
+                logger=logging.getLogger("test.pdfium-webp"),
+                stitcher=PageImageStitcher(),
+            )
+            result = service.convert(
+                PdfConversionRequest(
+                    (info,), output, 150, PdfExportOverwritePolicy.SKIP,
+                    PdfExportOverwritePolicy.SKIP,
+                    StitchingOptions(enabled=True, page_spacing_px=0),
+                    image_format=ImageOutputFormat.WEBP_LOSSLESS,
+                ),
+                job_id="webp", log_file=root / "webp.log",
+                on_event=lambda event: None, is_cancelled=lambda: False,
+            )
+            pdf = result.pdf_results[0]
+            self.assertTrue(pdf.is_fully_successful)
+            self.assertTrue(all(page.output_path.suffix == ".webp" for page in pdf.page_results))
+            self.assertEqual(pdf.stitching.output_path.suffix, ".webp")
+            with Image.open(pdf.page_results[0].output_path) as image:
+                self.assertEqual(image.format, "WEBP")
+            with Image.open(pdf.stitching.output_path) as image:
+                self.assertEqual(image.format, "WEBP")
 
 
 if __name__ == "__main__":

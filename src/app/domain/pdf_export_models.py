@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from enum import Enum
 from pathlib import Path
 
 from .enums import (
@@ -14,6 +15,21 @@ from .enums import (
     PdfPageStatus,
     StitchingStatus,
 )
+
+
+class ImageOutputFormat(str, Enum):
+    """Supported lossless page-image formats."""
+
+    PNG = "PNG"
+    WEBP_LOSSLESS = "WebP Lossless"
+
+    @property
+    def extension(self) -> str:
+        return ".png" if self is ImageOutputFormat.PNG else ".webp"
+
+    @property
+    def pillow_format(self) -> str:
+        return "PNG" if self is ImageOutputFormat.PNG else "WEBP"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +54,20 @@ class RenderedPage:
     width: int
     height: int
     payload: object = field(repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True)
+class PngCompressionOptions:
+    """Lossless PNG encoding settings shared by page and stitched outputs."""
+
+    enabled: bool = False
+    compression_level: int = 9
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ValueError("PNG compression enabled must be a boolean.")
+        if type(self.compression_level) is not int or not 0 <= self.compression_level <= 9:
+            raise ValueError("PNG compression level must be between 0 and 9.")
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,6 +145,12 @@ class PdfConversionRequest:
     selected_overwrite_policy: PdfExportOverwritePolicy
     effective_overwrite_policy: PdfExportOverwritePolicy
     stitching: StitchingOptions = field(default_factory=StitchingOptions)
+    compression: PngCompressionOptions = field(default_factory=PngCompressionOptions)
+    image_format: ImageOutputFormat = ImageOutputFormat.PNG
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.image_format, ImageOutputFormat):
+            raise ValueError("Image output format is invalid.")
 
 
 @dataclass(frozen=True, slots=True)

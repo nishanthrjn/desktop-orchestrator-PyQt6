@@ -20,6 +20,8 @@ from app.domain.enums import (
 from app.domain.pdf_export_models import (
     PdfConversionRequest,
     PdfDocumentInfo,
+    ImageOutputFormat,
+    PngCompressionOptions,
     RenderedPage,
     StitchingOptions,
     StitchingResult,
@@ -84,7 +86,17 @@ class ContinueAfterFailureRenderer:
 
 
 class FakeWriter:
-    def write_png(self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool) -> int:
+    def __init__(self) -> None:
+        self.compressions: list[PngCompressionOptions | None] = []
+        self.image_formats: list[ImageOutputFormat] = []
+
+    def write_png(
+        self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool,
+        compression: PngCompressionOptions | None = None,
+        image_format: ImageOutputFormat = ImageOutputFormat.PNG,
+    ) -> int:
+        self.compressions.append(compression)
+        self.image_formats.append(image_format)
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists() and not overwrite:
             raise FileExistsError(str(destination))
@@ -93,8 +105,15 @@ class FakeWriter:
 
 
 class VanishingWriter(FakeWriter):
-    def write_png(self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool) -> int:
-        size = super().write_png(rendered_page, destination, overwrite=overwrite)
+    def write_png(
+        self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool,
+        compression: PngCompressionOptions | None = None,
+        image_format: ImageOutputFormat = ImageOutputFormat.PNG,
+    ) -> int:
+        size = super().write_png(
+            rendered_page, destination, overwrite=overwrite, compression=compression,
+            image_format=image_format,
+        )
         destination.unlink()
         return size
 
@@ -120,6 +139,8 @@ class PdfExportServiceTests(unittest.TestCase):
         delete_source_after_validation: bool = False,
         stitching: StitchingOptions | None = None,
         stitcher: object | None = None,
+        compression: PngCompressionOptions | None = None,
+        image_format: ImageOutputFormat = ImageOutputFormat.PNG,
     ):
         source = root / "source.pdf"
         source.write_bytes(b"%PDF-fake")
@@ -143,6 +164,8 @@ class PdfExportServiceTests(unittest.TestCase):
                 else policy
             ),
             stitching=stitching or StitchingOptions(),
+            compression=compression or PngCompressionOptions(),
+            image_format=image_format,
         )
         request.destination.mkdir(exist_ok=True)
         renderer = FakeRenderer(page_count, failing_pages)
@@ -169,6 +192,31 @@ class PdfExportServiceTests(unittest.TestCase):
             is_cancelled=is_cancelled,
         )
         return result, renderer
+
+    def test_compression_option_reaches_every_page_write(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            writer = FakeWriter()
+            result, _ = self._run(
+                Path(directory), page_count=2, writer=writer,
+                compression=PngCompressionOptions(enabled=True),
+            )
+            self.assertEqual(result.successful_pages, 2)
+            self.assertEqual(len(writer.compressions), 2)
+            self.assertTrue(all(item and item.enabled for item in writer.compressions))
+
+    def test_webp_format_reaches_writes_and_uses_webp_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            writer = FakeWriter()
+            result, _ = self._run(
+                Path(directory), page_count=2, writer=writer,
+                image_format=ImageOutputFormat.WEBP_LOSSLESS,
+            )
+            pages = result.pdf_results[0].page_results
+            self.assertTrue(all(item.output_path.suffix == ".webp" for item in pages))
+            self.assertEqual(
+                writer.image_formats,
+                [ImageOutputFormat.WEBP_LOSSLESS, ImageOutputFormat.WEBP_LOSSLESS],
+            )
 
     def test_full_success_requires_continuous_page_ledger_and_outputs(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

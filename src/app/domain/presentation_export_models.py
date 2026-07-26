@@ -8,7 +8,9 @@ from enum import Enum
 from pathlib import Path
 
 from app.domain.enums import PdfExportOverwritePolicy
-from app.domain.pdf_export_models import PdfConversionResult, StitchingOptions
+from app.domain.pdf_export_models import (
+    ImageOutputFormat, PdfConversionResult, StitchingOptions,
+)
 
 
 class PresentationStatus(str, Enum):
@@ -58,6 +60,8 @@ class PresentationOptions:
     create_stitched_image: bool = False
     soffice_path: Path | None = None
     timeout_seconds: int = 300
+    compress_images: bool = False
+    image_format: ImageOutputFormat = ImageOutputFormat.PNG
 
 
 @dataclass(frozen=True, slots=True)

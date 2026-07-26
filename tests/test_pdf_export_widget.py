@@ -21,6 +21,7 @@ from app.application.use_cases.cancel_active_operation import CancelActiveOperat
 from app.application.use_cases.export_pdf_pages import ExportPdfPagesUseCase
 from app.application.use_cases.validate_pdf_export_files import ValidatePdfExportFilesUseCase
 from app.domain.enums import PdfBatchStatus
+from app.domain.pdf_export_models import ImageOutputFormat
 from app.infrastructure.filesystem.local_filesystem import LocalFileSystem
 from app.infrastructure.logging.log_paths import LogPathStrategy
 from app.infrastructure.logging.operation_log_writer import OperationLogWriter
@@ -87,17 +88,22 @@ class PdfExportWidgetIntegrationTests(unittest.TestCase):
             self.assertTrue(self._wait_until(lambda: not widget.is_busy))
             self.assertEqual(widget._table_model.rowCount(), 1)
             self.assertFalse(widget.stitch_checkbox.isChecked())
+            self.assertFalse(widget.compress_checkbox.isChecked())
+            self.assertEqual(widget.format_combo.currentData(), ImageOutputFormat.PNG)
+            self.assertEqual(widget.format_combo.count(), 2)
 
             widget.destination_edit.setText(str(output))
             widget._validate_destination()
             self.assertTrue(widget.convert_button.isEnabled())
             widget.stitch_checkbox.setChecked(True)
+            widget.compress_checkbox.setChecked(True)
             widget._start_export()
             self.assertTrue(self._wait_until(lambda: not widget.is_busy))
 
             self.assertIsNotNone(widget._last_result)
             self.assertEqual(widget._last_result.status, PdfBatchStatus.COMPLETED_SUCCESSFULLY)
             self.assertEqual(widget._last_result.successful_pages, 2)
+            self.assertTrue(widget._last_result.request.compression.enabled)
             stitching = widget._last_result.pdf_results[0].stitching
             self.assertEqual(stitching.status.value, "Success")
             self.assertTrue(stitching.output_path.is_file())

@@ -18,7 +18,7 @@ from app.application.services.pdf_export_file_naming import (
     ensure_source_marker,
 )
 from app.domain.enums import PdfExportOverwritePolicy
-from app.domain.pdf_export_models import PdfDocumentInfo
+from app.domain.pdf_export_models import ImageOutputFormat, PdfDocumentInfo
 
 
 def _info(path: Path, pages: int = 1) -> PdfDocumentInfo:
@@ -29,6 +29,10 @@ class PdfExportFileNamingTests(unittest.TestCase):
     def test_stitched_filename_uses_sanitized_stem(self) -> None:
         self.assertEqual(
             stitched_filename("lecture_notes"), "lecture_notes_stitched.png"
+        )
+        self.assertEqual(
+            stitched_filename("lecture_notes", ImageOutputFormat.WEBP_LOSSLESS),
+            "lecture_notes_stitched.webp",
         )
 
     def test_sanitizes_invalid_reserved_and_trailing_characters(self) -> None:
@@ -45,6 +49,10 @@ class PdfExportFileNamingTests(unittest.TestCase):
         self.assertEqual(page_number_width(150), 3)
         self.assertEqual(page_number_width(1250), 4)
         self.assertEqual(page_filename("notes", 7, 1250), "notes_page_0007.png")
+        self.assertEqual(
+            page_filename("notes", 7, 1250, ImageOutputFormat.WEBP_LOSSLESS),
+            "notes_page_0007.webp",
+        )
 
     def test_duplicate_source_names_get_deterministic_folders(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

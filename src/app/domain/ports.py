@@ -23,6 +23,8 @@ from .pdf_export_models import (
     BatchConversionResult,
     PdfDocumentInfo,
     RenderedPage,
+    PngCompressionOptions,
+    ImageOutputFormat,
     StitchingOptions,
     StitchingResult,
 )
@@ -166,7 +168,11 @@ class PdfPageRenderer(Protocol):
 class PageImageWriter(Protocol):
     """Persist a rendered page as a verified PNG."""
 
-    def write_png(self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool) -> int:
+    def write_png(
+        self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool,
+        compression: PngCompressionOptions | None = None,
+        image_format: ImageOutputFormat = ImageOutputFormat.PNG,
+    ) -> int:
         """Atomically write and verify a PNG, returning its byte size."""
 
 
@@ -179,6 +185,8 @@ class PageImageStitcherPort(Protocol):
         output_path: Path,
         options: StitchingOptions,
         overwrite_policy: object,
+        compression: PngCompressionOptions | None = None,
+        image_format: ImageOutputFormat = ImageOutputFormat.PNG,
         *,
         progress_callback: object | None = None,
         is_cancelled: CancellationCheck,

@@ -7,7 +7,11 @@ import tempfile
 from pathlib import Path
 
 from app.domain.enums import PdfExportOverwritePolicy, StitchingStatus
-from app.domain.pdf_export_models import StitchingOptions, StitchingResult
+from app.domain.pdf_export_models import (
+    ImageOutputFormat, PngCompressionOptions, StitchingOptions, StitchingResult,
+)
+
+_WEBP_MAX_DIMENSION = 16_383
 
 
 class PageImageStitcher:
@@ -19,6 +23,8 @@ class PageImageStitcher:
         output_path: Path,
         options: StitchingOptions,
         overwrite_policy: PdfExportOverwritePolicy,
+        compression: PngCompressionOptions | None = None,
+        image_format: ImageOutputFormat = ImageOutputFormat.PNG,
         *,
         progress_callback: object | None = None,
         is_cancelled: object = lambda: False,
@@ -59,8 +65,11 @@ class PageImageStitcher:
                     return self._failed(options, f"Missing or empty page image: {path.name}")
                 try:
                     with Image.open(path) as image:
-                        if image.format != "PNG":
-                            return self._failed(options, f"Page image is not PNG: {path.name}")
+                        if image.format != image_format.pillow_format:
+                            return self._failed(
+                                options,
+                                f"Page image is not {image_format.value}: {path.name}",
+                            )
                         image.verify()
                     with Image.open(path) as image:
                         dimensions.append((image.width, image.height))
@@ -74,6 +83,20 @@ class PageImageStitcher:
             pixels = width * height
             memory = pixels * 3
             warnings: list[str] = []
+            if (
+                image_format is ImageOutputFormat.WEBP_LOSSLESS
+                and max(width, height) > _WEBP_MAX_DIMENSION
+            ):
+                return StitchingResult(
+                    True, StitchingStatus.FAILED, width=width, height=height,
+                    estimated_pixel_count=pixels, estimated_memory_bytes=memory,
+                    page_spacing_px=options.page_spacing_px,
+                    normalized_page_widths=options.normalize_page_widths,
+                    error_message=(
+                        "Lossless WebP stitched dimensions exceed the format limit "
+                        f"of {_WEBP_MAX_DIMENSION:,} pixels per side."
+                    ),
+                )
             if pixels > options.max_pixel_threshold:
                 return StitchingResult(
                     True, StitchingStatus.FAILED, width=width, height=height,
@@ -94,7 +117,8 @@ class PageImageStitcher:
                 return self._cancelled(options, width, height, pixels, memory, warnings)
             output_path.parent.mkdir(parents=True, exist_ok=True)
             descriptor, temporary_name = tempfile.mkstemp(
-                prefix=f".{output_path.stem}-", suffix=".tmp.png", dir=output_path.parent
+                prefix=f".{output_path.stem}-",
+                suffix=f".tmp{image_format.extension}", dir=output_path.parent,
             )
             os.close(descriptor)
             temporary = Path(temporary_name)
@@ -142,7 +166,19 @@ class PageImageStitcher:
                         return self._cancelled(
                             options, width, height, pixels, memory, warnings
                         )
-                    canvas.save(temporary, format="PNG")
+                    compression = compression or PngCompressionOptions()
+                    if image_format is ImageOutputFormat.PNG:
+                        save_options = (
+                            {"optimize": True, "compress_level": compression.compression_level}
+                            if compression.enabled else {}
+                        )
+                    else:
+                        save_options = {
+                            "lossless": True, "quality": 100, "method": 6, "exact": True,
+                        }
+                    canvas.save(
+                        temporary, format=image_format.pillow_format, **save_options
+                    )
                 finally:
                     canvas.close()
                 if is_cancelled():  # type: ignore[operator]
@@ -158,8 +194,11 @@ class PageImageStitcher:
                             previous_limit, options.max_pixel_threshold
                         )
                     with Image.open(temporary) as stitched:
-                        if stitched.format != "PNG" or stitched.size != (width, height):
-                            raise OSError("Stitched PNG verification failed.")
+                        if (
+                            stitched.format != image_format.pillow_format
+                            or stitched.size != (width, height)
+                        ):
+                            raise OSError("Stitched image verification failed.")
                         stitched.verify()
                 finally:
                     Image.MAX_IMAGE_PIXELS = previous_limit

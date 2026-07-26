@@ -75,6 +75,7 @@ class PdfExportService:
             request.sources,
             request.destination,
             request.selected_overwrite_policy,
+            request.image_format,
         )
         total_pages = sum(source.page_count for source in request.sources)
         pdf_results: list[PdfConversionResult] = []
@@ -385,6 +386,8 @@ class PdfExportService:
         stitching = self._stitcher.stitch_pages(
             ordered_paths, plan.stitched_path(), options,
             request.effective_overwrite_policy,
+            compression=request.compression,
+            image_format=request.image_format,
             progress_callback=progress, is_cancelled=is_cancelled,
         )
         extra_warnings = list(stitching.warnings)
@@ -435,6 +438,8 @@ class PdfExportService:
                 rendered,
                 output_path,
                 overwrite=policy == PdfExportOverwritePolicy.OVERWRITE,
+                compression=request.compression,
+                image_format=request.image_format,
             )
             if not output_path.exists() or byte_size <= 0:
                 raise OSError("Output verification failed after writing.")

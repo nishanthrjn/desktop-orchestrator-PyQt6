@@ -10,7 +10,7 @@ It also includes a Project Structure Generator for creating folder and file scaf
 - Exact duplicates are defined by matching file content, not filename or modified time.
 - Duplicate detection uses staged verification: candidate filtering, partial fingerprinting, then full hashing only when needed.
 - Selective copy uses a buffered Python copy service with cancellation, logging, and overwrite policy support.
-- PDF Page Image Exporter converts every page of multiple local PDFs to verified PNG files with a page-level report.
+- PDF Page Image Exporter converts every page of multiple local PDFs to verified PNG or lossless WebP files with a page-level report.
 - PDF Intelligence Extractor classifies every PDF page and creates lightweight,
   provenance-rich Markdown and optional RAG packages.
 - The UI stays responsive with dedicated worker objects and `QThread` orchestration.
@@ -142,8 +142,8 @@ on the source PDF.
 ### PDF Page Image Exporter
 
 The **PDF Page Image Exporter** tab converts every page of one or more PDFs
-into a separate PNG image. Documents are processed locally and are never
-uploaded.
+into a separate PNG or lossless WebP image. PNG remains the default. Documents
+are processed locally and are never uploaded.
 
 1. Add PDF files with **Add PDFs** or drag them into the drop area.
 2. Choose an existing writable destination folder. The native directory picker
@@ -153,12 +153,12 @@ uploaded.
 5. Review per-file/page status and export the final UTF-8 JSON report.
 
 Enable **Create stitched image per PDF** to add a vertical, white-background
-PNG after all page images for a PDF complete successfully. Narrower pages are
+image in the selected format after all page images complete successfully. Narrower pages are
 scaled to the widest page without changing aspect ratio, and the configurable
 spacing defaults to 20 pixels. The output is:
 
 ```text
-PdfFileName/PdfFileName_stitched.png
+PdfFileName/PdfFileName_stitched.png    # or .webp
 ```
 
 Stitching uses only successful page images recorded by the current run, in
@@ -166,6 +166,13 @@ page-number order. If any page failed, was skipped, or was cancelled, stitching
 is skipped rather than mixing current output with older files. Stitch status is
 reported separately, so a stitching failure never changes a successful page
 ledger into failed page exports.
+
+Enable **Use maximum lossless PNG compression** to reduce page and stitched
+image file sizes without changing their dimensions or visual quality. The
+setting uses more CPU time while encoding and is disabled by default.
+Alternatively, select **WebP Lossless** for lossless WebP page and stitched
+images. WebP encoding is always lossless; the PNG compression checkbox does not
+apply. Stitched WebP images are limited to 16,383 pixels per side by the format.
 
 The exporter estimates stitched dimensions and uncompressed memory before
 allocating the combined canvas. It warns above 200 million pixels and refuses
@@ -181,6 +188,8 @@ SelectedDestination/
     PdfFileName_page_002.png
 ```
 
+When **WebP Lossless** is selected, the same names use the `.webp` extension.
+
 Same-named source PDFs receive deterministic `_2`, `_3`, and later folders.
 Each output folder also records source ownership so a later run cannot mix
 pages from a different same-named PDF.
@@ -194,10 +203,10 @@ Overwrite policies:
 
 Every expected page receives exactly one success, skipped, failed, or cancelled
 record. A PDF is successful only when the page ledger is continuous, every page
-was generated successfully, and every new PNG exists, is non-empty, and decodes
-successfully.
+was generated successfully, and every new image exists, is non-empty, has the
+requested format, and decodes successfully.
 
-PDF rendering uses `pypdfium2`/PDFium and PNG writing/verification uses Pillow.
+PDF rendering uses `pypdfium2`/PDFium and image writing/verification uses Pillow.
 The standard PDFium build does not require Adobe Acrobat, Office, browser
 automation, network access, or document uploads. PDFium is not thread-safe, so
 the exporter intentionally processes one document and page at a time on one
@@ -211,7 +220,7 @@ Troubleshooting:
   before the allocation is attempted.
 - Disk-full, permission, rendering, encoding, and output-verification failures
   are recorded against the affected page and do not silently become successes.
-- Cancellation keeps completed PNGs and records every unprocessed page as cancelled.
+- Cancellation keeps completed images and records every unprocessed page as cancelled.
 
 ### Project Structure Generator
 
@@ -502,14 +511,16 @@ the applicable license for their packaging model.
 
 The **PPTX to PDF/Image Exporter** tab converts `.pptx` files to PDF with
 LibreOffice, then reuses the PDF Page Image Exporter to render every page as
-PNG. Processing is local-only; presentation, PDF, and image content is never
-uploaded.
+PNG or lossless WebP. Processing is local-only; presentation, PDF, and image
+content is never uploaded.
 
 Install LibreOffice on Windows and either put `soffice.exe` on `PATH` or browse
 to it in the tab (typically
 `C:\Program Files\LibreOffice\program\soffice.exe`). Use **Test Backend** before
 converting. Select PPTX files, a writable destination, DPI, overwrite behavior,
-whether to keep the PDF, and optional stitched-image generation.
+whether to keep the PDF, PNG or lossless WebP output, optional maximum PNG
+compression, and optional stitched-image generation. Both formats preserve
+dimensions and visual quality.
 
 Outputs are isolated per presentation, with deterministic suffixes for
 same-named inputs:
@@ -517,13 +528,13 @@ same-named inputs:
 ```text
 destination/presentation/
   pdf/presentation.pdf
-  images/presentation/*.png
+  images/presentation/*.{png,webp}
   reports/presentation_report.json
 ```
 
 A batch report named `pptx-export-report-<job>.json` is also written. Full
 success requires a non-empty PDF with at least one page and a reconciled,
-non-empty PNG for every expected page. Skipped, missing, and failed pages remain
+non-empty image in the requested format for every expected page. Skipped, missing, and failed pages remain
 visible as warnings or failures. Cancellation preserves completed outputs and
 cleans safe temporary conversion files.
 
