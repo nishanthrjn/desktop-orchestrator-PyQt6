@@ -96,9 +96,11 @@ class PlannedPdfOutput:
             self.sanitized_stem, page_number, count, self.image_format
         )
 
-    def stitched_path(self) -> Path:
+    def stitched_path(
+        self, image_format: ImageOutputFormat | None = None,
+    ) -> Path:
         return self.output_directory / stitched_filename(
-            self.sanitized_stem, self.image_format
+            self.sanitized_stem, image_format or self.image_format
         )
 
 
@@ -159,8 +161,13 @@ class OutputPathPlanner:
     def existing_stitched_outputs(
         self,
         plans: tuple[PlannedPdfOutput, ...],
+        image_format: ImageOutputFormat | None = None,
     ) -> tuple[Path, ...]:
-        return tuple(plan.stitched_path() for plan in plans if plan.stitched_path().exists())
+        return tuple(
+            plan.stitched_path(image_format)
+            for plan in plans
+            if plan.stitched_path(image_format).exists()
+        )
 
 
 def ensure_source_marker(output_directory: Path, source_pdf: Path) -> None:

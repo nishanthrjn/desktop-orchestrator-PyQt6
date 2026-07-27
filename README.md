@@ -170,9 +170,12 @@ ledger into failed page exports.
 Enable **Use maximum lossless PNG compression** to reduce page and stitched
 image file sizes without changing their dimensions or visual quality. The
 setting uses more CPU time while encoding and is disabled by default.
-Alternatively, select **WebP Lossless** for lossless WebP page and stitched
-images. WebP encoding is always lossless; the PNG compression checkbox does not
-apply. Stitched WebP images are limited to 16,383 pixels per side by the format.
+Alternatively, select **WebP Lossless** for lossless WebP page images. The
+separate **Stitched format** selector can keep the stitched image in the same
+format as its pages or independently save it as PNG or lossless WebP. WebP
+encoding is always lossless; the PNG compression checkbox does not apply to
+WebP output. Stitched WebP images are limited to 16,383 pixels per side by the
+format.
 
 The exporter estimates stitched dimensions and uncompressed memory before
 allocating the combined canvas. It warns above 200 million pixels and refuses

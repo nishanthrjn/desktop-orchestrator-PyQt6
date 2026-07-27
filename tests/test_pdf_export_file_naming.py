@@ -35,6 +35,18 @@ class PdfExportFileNamingTests(unittest.TestCase):
             "lecture_notes_stitched.webp",
         )
 
+    def test_stitched_path_can_use_a_format_independent_of_page_images(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); source = root / "notes.pdf"; source.write_bytes(b"pdf")
+            plan = OutputPathPlanner().plan(
+                (_info(source),), root / "out", PdfExportOverwritePolicy.SKIP,
+                ImageOutputFormat.PNG,
+            )[0]
+            self.assertEqual(plan.page_path(1).suffix, ".png")
+            self.assertEqual(
+                plan.stitched_path(ImageOutputFormat.WEBP_LOSSLESS).suffix, ".webp"
+            )
+
     def test_sanitizes_invalid_reserved_and_trailing_characters(self) -> None:
         self.assertEqual(sanitize_pdf_stem("report: final?.pdf"), "report_final")
         self.assertEqual(sanitize_pdf_stem("CON.pdf"), "CON_pdf")

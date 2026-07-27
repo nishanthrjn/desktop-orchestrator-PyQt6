@@ -172,6 +172,7 @@ class PageImageWriter(Protocol):
         self, rendered_page: RenderedPage, destination: Path, *, overwrite: bool,
         compression: PngCompressionOptions | None = None,
         image_format: ImageOutputFormat = ImageOutputFormat.PNG,
+        output_format: ImageOutputFormat | None = None,
     ) -> int:
         """Atomically write and verify a PNG, returning its byte size."""
 

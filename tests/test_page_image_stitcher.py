@@ -188,25 +188,40 @@ class PageImageStitcherTests(unittest.TestCase):
             self.assertLessEqual(compressed.file_size_bytes, standard.file_size_bytes)
 
     @unittest.skipUnless(features.check("webp"), "Pillow WebP support is unavailable")
-    def test_lossless_webp_stitch_preserves_order_and_format(self) -> None:
+    def test_png_pages_can_produce_independent_lossless_webp_stitch(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); first = root / "first.webp"; second = root / "second.webp"
+            root = Path(directory); first = root / "first.png"; second = root / "second.png"
             with Image.new("RGB", (20, 10), "red") as image:
-                image.save(first, "WEBP", lossless=True, exact=True)
+                image.save(first, "PNG")
             with Image.new("RGB", (20, 10), "blue") as image:
-                image.save(second, "WEBP", lossless=True, exact=True)
+                image.save(second, "PNG")
             output = root / "stitched.webp"
             result = PageImageStitcher().stitch_pages(
                 (first, second), output,
                 StitchingOptions(enabled=True, page_spacing_px=0),
                 PdfExportOverwritePolicy.SKIP,
-                image_format=ImageOutputFormat.WEBP_LOSSLESS,
+                output_format=ImageOutputFormat.WEBP_LOSSLESS,
             )
             self.assertEqual(result.status, StitchingStatus.SUCCESS)
             with Image.open(output) as stitched:
                 self.assertEqual(stitched.format, "WEBP")
                 self.assertGreater(stitched.getpixel((10, 2))[0], 200)
                 self.assertGreater(stitched.getpixel((10, 17))[2], 200)
+
+    @unittest.skipUnless(features.check("webp"), "Pillow WebP support is unavailable")
+    def test_webp_stitch_reports_format_dimension_limit_before_allocation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); page = root / "tall.png"
+            _image(page, (20, 9000), "white")
+            result = PageImageStitcher().stitch_pages(
+                (page, page), root / "stitched.webp",
+                StitchingOptions(enabled=True, page_spacing_px=0),
+                PdfExportOverwritePolicy.SKIP,
+                output_format=ImageOutputFormat.WEBP_LOSSLESS,
+            )
+            self.assertEqual(result.status, StitchingStatus.FAILED)
+            self.assertIn("16,383", result.error_message)
+            self.assertFalse((root / "stitched.webp").exists())
 
 
 if __name__ == "__main__":

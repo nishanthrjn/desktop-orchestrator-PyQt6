@@ -30,6 +30,9 @@ class JsonPdfConversionReportExporter:
             "dpi": request.dpi,
             "image_format": request.image_format.value,
             "image_extension": request.image_format.extension,
+            "stitched_image_format": request.stitching.resolved_image_format(
+                request.image_format
+            ).value,
             "lossless": True,
             "png_compression_enabled": request.compression.enabled,
             "png_compression_level": request.compression.compression_level,

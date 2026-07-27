@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from PyQt6.QtCore import QThread
 from PyQt6.QtWidgets import QApplication
+from PIL import features
 
 from app.application.services.active_operation_registry import ActiveOperationRegistry
 from app.application.services.pdf_export_file_naming import OutputPathPlanner
@@ -91,12 +92,20 @@ class PdfExportWidgetIntegrationTests(unittest.TestCase):
             self.assertFalse(widget.compress_checkbox.isChecked())
             self.assertEqual(widget.format_combo.currentData(), ImageOutputFormat.PNG)
             self.assertEqual(widget.format_combo.count(), 2)
+            self.assertEqual(widget.stitch_format_combo.count(), 3)
+            self.assertIsNone(widget.stitch_format_combo.currentData())
 
             widget.destination_edit.setText(str(output))
             widget._validate_destination()
             self.assertTrue(widget.convert_button.isEnabled())
             widget.stitch_checkbox.setChecked(True)
             widget.compress_checkbox.setChecked(True)
+            if features.check("webp"):
+                index = widget.stitch_format_combo.findData(
+                    ImageOutputFormat.WEBP_LOSSLESS
+                )
+                self.assertGreaterEqual(index, 0)
+                widget.stitch_format_combo.setCurrentIndex(index)
             widget._start_export()
             self.assertTrue(self._wait_until(lambda: not widget.is_busy))
 
@@ -107,6 +116,10 @@ class PdfExportWidgetIntegrationTests(unittest.TestCase):
             stitching = widget._last_result.pdf_results[0].stitching
             self.assertEqual(stitching.status.value, "Success")
             self.assertTrue(stitching.output_path.is_file())
+            self.assertEqual(
+                stitching.output_path.suffix,
+                ".webp" if features.check("webp") else ".png",
+            )
             widget.close()
             widget.deleteLater()
             self.app.processEvents()

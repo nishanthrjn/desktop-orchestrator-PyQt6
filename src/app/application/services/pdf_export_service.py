@@ -383,11 +383,14 @@ class PdfExportService:
             ))
 
         progress("Preparing stitched image", 0, len(ordered_paths))
+        stitched_format = options.resolved_image_format(request.image_format)
+        stitched_path = plan.stitched_path(stitched_format)
         stitching = self._stitcher.stitch_pages(
-            ordered_paths, plan.stitched_path(), options,
+            ordered_paths, stitched_path, options,
             request.effective_overwrite_policy,
             compression=request.compression,
             image_format=request.image_format,
+            output_format=stitched_format,
             progress_callback=progress, is_cancelled=is_cancelled,
         )
         extra_warnings = list(stitching.warnings)
@@ -398,7 +401,7 @@ class PdfExportService:
         if stitching.status == StitchingStatus.SUCCESS:
             self._write_log(log_file, f"Saved stitched image: {stitching.output_path}")
         elif stitching.status == StitchingStatus.SKIPPED_EXISTING:
-            self._write_log(log_file, f"Skipped existing stitched image: {plan.stitched_path()}")
+            self._write_log(log_file, f"Skipped existing stitched image: {stitched_path}")
         elif stitching.status == StitchingStatus.CANCELLED:
             self._write_log(log_file, f"Stitching cancelled: {result.source_pdf}")
         elif stitching.status == StitchingStatus.FAILED:

@@ -93,12 +93,18 @@ class StitchingOptions:
     background_rgb: tuple[int, int, int] = (255, 255, 255)
     warn_pixel_threshold: int = 200_000_000
     max_pixel_threshold: int = 400_000_000
+    stitched_image_format: ImageOutputFormat | None = None
 
     def __post_init__(self) -> None:
         if type(self.enabled) is not bool or type(self.normalize_page_widths) is not bool:
             raise ValueError("Stitching flags must be booleans.")
         if type(self.page_spacing_px) is not int or not 0 <= self.page_spacing_px <= 1000:
             raise ValueError("Page spacing must be between 0 and 1000 pixels.")
+        if (
+            self.stitched_image_format is not None
+            and not isinstance(self.stitched_image_format, ImageOutputFormat)
+        ):
+            raise ValueError("Stitched image format is invalid.")
         if (
             type(self.warn_pixel_threshold) is not int
             or type(self.max_pixel_threshold) is not int
@@ -111,6 +117,11 @@ class StitchingOptions:
             or any(type(value) is not int or not 0 <= value <= 255 for value in self.background_rgb)
         ):
             raise ValueError("Stitching background must be an RGB tuple.")
+
+    def resolved_image_format(
+        self, page_image_format: ImageOutputFormat,
+    ) -> ImageOutputFormat:
+        return self.stitched_image_format or page_image_format
 
 
 @dataclass(frozen=True, slots=True)

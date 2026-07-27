@@ -1,4 +1,4 @@
-"""Atomic, cancellable vertical stitching for exported PDF page PNGs."""
+"""Atomic, cancellable vertical stitching for exported PDF page images."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ _WEBP_MAX_DIMENSION = 16_383
 
 
 class PageImageStitcher:
-    """Create one verified PNG from an explicitly ordered current-run page list."""
+    """Create one verified lossless image from an ordered current-run page list."""
 
     def stitch_pages(
         self,
@@ -25,10 +25,12 @@ class PageImageStitcher:
         overwrite_policy: PdfExportOverwritePolicy,
         compression: PngCompressionOptions | None = None,
         image_format: ImageOutputFormat = ImageOutputFormat.PNG,
+        output_format: ImageOutputFormat | None = None,
         *,
         progress_callback: object | None = None,
         is_cancelled: object = lambda: False,
     ) -> StitchingResult:
+        output_format = output_format or image_format
         if not options.enabled:
             return StitchingResult(False, StitchingStatus.NOT_REQUESTED)
         if is_cancelled():  # type: ignore[operator]
@@ -53,6 +55,18 @@ class PageImageStitcher:
             from PIL import Image
         except ImportError:
             return self._failed(options, "Pillow is not installed.")
+        if output_path.suffix.lower() != output_format.extension:
+            return self._failed(
+                options,
+                f"Stitched output extension does not match {output_format.value}.",
+            )
+        if output_format is ImageOutputFormat.WEBP_LOSSLESS:
+            try:
+                from PIL import features
+                if not features.check("webp"):
+                    return self._failed(options, "This Pillow installation does not support WebP.")
+            except ImportError:
+                return self._failed(options, "This Pillow installation does not support WebP.")
 
         dimensions: list[tuple[int, int]] = []
         try:
@@ -84,7 +98,7 @@ class PageImageStitcher:
             memory = pixels * 3
             warnings: list[str] = []
             if (
-                image_format is ImageOutputFormat.WEBP_LOSSLESS
+                output_format is ImageOutputFormat.WEBP_LOSSLESS
                 and max(width, height) > _WEBP_MAX_DIMENSION
             ):
                 return StitchingResult(
@@ -118,7 +132,7 @@ class PageImageStitcher:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             descriptor, temporary_name = tempfile.mkstemp(
                 prefix=f".{output_path.stem}-",
-                suffix=f".tmp{image_format.extension}", dir=output_path.parent,
+                suffix=f".tmp{output_format.extension}", dir=output_path.parent,
             )
             os.close(descriptor)
             temporary = Path(temporary_name)
@@ -167,7 +181,7 @@ class PageImageStitcher:
                             options, width, height, pixels, memory, warnings
                         )
                     compression = compression or PngCompressionOptions()
-                    if image_format is ImageOutputFormat.PNG:
+                    if output_format is ImageOutputFormat.PNG:
                         save_options = (
                             {"optimize": True, "compress_level": compression.compression_level}
                             if compression.enabled else {}
@@ -177,7 +191,7 @@ class PageImageStitcher:
                             "lossless": True, "quality": 100, "method": 6, "exact": True,
                         }
                     canvas.save(
-                        temporary, format=image_format.pillow_format, **save_options
+                        temporary, format=output_format.pillow_format, **save_options
                     )
                 finally:
                     canvas.close()
@@ -195,7 +209,7 @@ class PageImageStitcher:
                         )
                     with Image.open(temporary) as stitched:
                         if (
-                            stitched.format != image_format.pillow_format
+                            stitched.format != output_format.pillow_format
                             or stitched.size != (width, height)
                         ):
                             raise OSError("Stitched image verification failed.")

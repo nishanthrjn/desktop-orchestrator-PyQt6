@@ -125,6 +125,21 @@ class FailingStitcher:
         )
 
 
+class RecordingStitcher:
+    def __init__(self) -> None:
+        self.output_path: Path | None = None
+        self.image_format: ImageOutputFormat | None = None
+        self.output_format: ImageOutputFormat | None = None
+
+    def stitch_pages(self, *args: object, **kwargs: object) -> StitchingResult:
+        self.output_path = args[1]
+        self.image_format = kwargs.get("image_format")
+        self.output_format = kwargs.get("output_format")
+        return StitchingResult(
+            True, StitchingStatus.SUCCESS, output_path=self.output_path
+        )
+
+
 class PdfExportServiceTests(unittest.TestCase):
     def _run(
         self,
@@ -216,6 +231,29 @@ class PdfExportServiceTests(unittest.TestCase):
             self.assertEqual(
                 writer.image_formats,
                 [ImageOutputFormat.WEBP_LOSSLESS, ImageOutputFormat.WEBP_LOSSLESS],
+            )
+
+    def test_png_pages_can_request_an_independent_webp_stitched_output(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            stitcher = RecordingStitcher()
+            result, _ = self._run(
+                Path(directory), page_count=2,
+                stitching=StitchingOptions(
+                    enabled=True,
+                    stitched_image_format=ImageOutputFormat.WEBP_LOSSLESS,
+                ),
+                stitcher=stitcher,
+                image_format=ImageOutputFormat.PNG,
+            )
+            self.assertEqual(result.successful_pages, 2)
+            self.assertTrue(all(
+                page.output_path.suffix == ".png"
+                for page in result.pdf_results[0].page_results
+            ))
+            self.assertEqual(stitcher.output_path.suffix, ".webp")
+            self.assertEqual(stitcher.image_format, ImageOutputFormat.PNG)
+            self.assertEqual(
+                stitcher.output_format, ImageOutputFormat.WEBP_LOSSLESS
             )
 
     def test_full_success_requires_continuous_page_ledger_and_outputs(self) -> None:

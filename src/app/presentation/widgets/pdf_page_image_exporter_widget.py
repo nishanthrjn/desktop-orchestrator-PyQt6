@@ -195,6 +195,15 @@ class PdfPageImageExporterWidget(QWidget):
         self.stitch_spacing_spin.setValue(20)
         self.stitch_spacing_spin.setSuffix(" px spacing")
         self.stitch_spacing_spin.setEnabled(False)
+        self.stitch_format_label = QLabel("Stitched format")
+        self.stitch_format_label.setObjectName("sectionLabel")
+        self.stitch_format_combo = QComboBox()
+        self.stitch_format_combo.addItem("Same as page images", None)
+        for image_format in ImageOutputFormat:
+            self.stitch_format_combo.addItem(image_format.value, image_format)
+        self.stitch_format_combo.setToolTip(
+            "Choose WebP Lossless for only the stitched image while keeping page images PNG."
+        )
 
         grid.addWidget(destination_label, 0, 0)
         grid.addWidget(self.destination_edit, 1, 0, 1, 3)
@@ -209,7 +218,9 @@ class PdfPageImageExporterWidget(QWidget):
         grid.addWidget(self.format_combo, 4, 4)
         grid.addWidget(self.compress_checkbox, 5, 0, 1, 4)
         grid.addWidget(self.stitch_checkbox, 6, 0, 1, 2)
-        grid.addWidget(self.stitch_spacing_spin, 6, 2, 1, 2)
+        grid.addWidget(self.stitch_spacing_spin, 6, 2)
+        grid.addWidget(self.stitch_format_label, 6, 3)
+        grid.addWidget(self.stitch_format_combo, 6, 4)
         grid.setColumnStretch(0, 2)
         grid.setColumnStretch(1, 2)
         grid.setColumnStretch(2, 2)
@@ -280,7 +291,7 @@ class PdfPageImageExporterWidget(QWidget):
         self.convert_button.clicked.connect(self._start_export)
         self.cancel_button.clicked.connect(self.request_cancel)
         self.export_report_button.clicked.connect(self._export_report)
-        self.stitch_checkbox.toggled.connect(self.stitch_spacing_spin.setEnabled)
+        self.stitch_checkbox.toggled.connect(self._render_state)
         self.format_combo.currentIndexChanged.connect(self._render_state)
         self.file_table.selectionModel().selectionChanged.connect(self._render_state)
 
@@ -388,6 +399,12 @@ class PdfPageImageExporterWidget(QWidget):
         image_format = self.format_combo.currentData()
         if not isinstance(image_format, ImageOutputFormat):
             image_format = ImageOutputFormat.PNG
+        stitched_format = self.stitch_format_combo.currentData()
+        if stitched_format is not None and not isinstance(
+            stitched_format, ImageOutputFormat
+        ):
+            stitched_format = None
+        resolved_stitched_format = stitched_format or image_format
         if selected_policy == PdfExportOverwritePolicy.ASK:
             plans = self._output_planner.plan(
                 sources,
@@ -397,7 +414,11 @@ class PdfPageImageExporterWidget(QWidget):
             )
             existing = list(self._output_planner.existing_page_outputs(plans))
             if self.stitch_checkbox.isChecked():
-                existing.extend(self._output_planner.existing_stitched_outputs(plans))
+                existing.extend(
+                    self._output_planner.existing_stitched_outputs(
+                        plans, resolved_stitched_format
+                    )
+                )
             if existing:
                 answer = QMessageBox.question(
                     self,
@@ -429,6 +450,7 @@ class PdfPageImageExporterWidget(QWidget):
             stitching=StitchingOptions(
                 enabled=self.stitch_checkbox.isChecked(),
                 page_spacing_px=self.stitch_spacing_spin.value(),
+                stitched_image_format=stitched_format,
             ),
             compression=PngCompressionOptions(
                 enabled=(
@@ -450,7 +472,8 @@ class PdfPageImageExporterWidget(QWidget):
             f"Starting {request.image_format.value} export at {request.dpi} DPI "
             f"with {selected_policy.value}; "
             f"maximum lossless PNG compression "
-            f"{'enabled' if request.compression.enabled else 'disabled'}.",
+            f"{'enabled' if request.compression.enabled else 'disabled'}; "
+            f"stitched format {resolved_stitched_format.value}.",
         )
         worker = PdfExportWorker(self._export_use_case, request)
         worker.progress.connect(self._on_progress)
@@ -608,6 +631,12 @@ class PdfPageImageExporterWidget(QWidget):
         )
         self.stitch_checkbox.setEnabled(not busy)
         self.stitch_spacing_spin.setEnabled(
+            not busy and self.stitch_checkbox.isChecked()
+        )
+        self.stitch_format_label.setEnabled(
+            not busy and self.stitch_checkbox.isChecked()
+        )
+        self.stitch_format_combo.setEnabled(
             not busy and self.stitch_checkbox.isChecked()
         )
         self.convert_button.setEnabled(not busy and has_files and self._destination_writable)

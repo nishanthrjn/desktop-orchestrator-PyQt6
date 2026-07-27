@@ -74,6 +74,7 @@ class PdfExportReportTests(unittest.TestCase):
             self.assertEqual(payload["successful_pages"], 1)
             self.assertEqual(payload["image_format"], "PNG")
             self.assertEqual(payload["image_extension"], ".png")
+            self.assertEqual(payload["stitched_image_format"], "PNG")
             self.assertTrue(payload["lossless"])
             self.assertFalse(payload["png_compression_enabled"])
             self.assertEqual(payload["png_compression_level"], 9)
