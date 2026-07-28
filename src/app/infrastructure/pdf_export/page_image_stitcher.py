@@ -91,26 +91,33 @@ class PageImageStitcher:
                     return self._failed(
                         options, f"Could not validate page image {path.name}: {exc}"
                     )
-            width, height = estimate_stitched_size(
+            width, height, layout_dimensions, effective_spacing = _stitch_layout(
                 tuple(dimensions), options.page_spacing_px, options.normalize_page_widths
             )
-            pixels = width * height
-            memory = pixels * 3
+            original_width, original_height = width, height
+            scale = 1.0
             warnings: list[str] = []
             if (
                 output_format is ImageOutputFormat.WEBP_LOSSLESS
                 and max(width, height) > _WEBP_MAX_DIMENSION
             ):
-                return StitchingResult(
-                    True, StitchingStatus.FAILED, width=width, height=height,
-                    estimated_pixel_count=pixels, estimated_memory_bytes=memory,
-                    page_spacing_px=options.page_spacing_px,
-                    normalized_page_widths=options.normalize_page_widths,
-                    error_message=(
-                        "Lossless WebP stitched dimensions exceed the format limit "
-                        f"of {_WEBP_MAX_DIMENSION:,} pixels per side."
-                    ),
+                try:
+                    (
+                        width, height, layout_dimensions,
+                        effective_spacing, scale,
+                    ) = _fit_layout_to_dimension_limit(
+                        layout_dimensions, effective_spacing, _WEBP_MAX_DIMENSION
+                    )
+                except ValueError as exc:
+                    return self._failed(options, str(exc))
+                warnings.append(
+                    "Stitched image was downscaled to "
+                    f"{scale * 100:.1f}% ({original_width:,}x{original_height:,} to "
+                    f"{width:,}x{height:,}) to fit WebP's "
+                    f"{_WEBP_MAX_DIMENSION:,}-pixel dimension limit."
                 )
+            pixels = width * height
+            memory = pixels * 3
             if pixels > options.max_pixel_threshold:
                 return StitchingResult(
                     True, StitchingStatus.FAILED, width=width, height=height,
@@ -128,7 +135,10 @@ class PageImageStitcher:
                     f"{memory / (1024 ** 2):.1f} MiB uncompressed."
                 )
             if is_cancelled():  # type: ignore[operator]
-                return self._cancelled(options, width, height, pixels, memory, warnings)
+                return self._cancelled(
+                    options, width, height, pixels, memory, warnings,
+                    effective_spacing,
+                )
             output_path.parent.mkdir(parents=True, exist_ok=True)
             descriptor, temporary_name = tempfile.mkstemp(
                 prefix=f".{output_path.stem}-",
@@ -142,20 +152,16 @@ class PageImageStitcher:
                 canvas = Image.new("RGB", (width, height), options.background_rgb)
                 try:
                     y = 0
-                    for index, (path, (source_width, source_height)) in enumerate(
-                        zip(page_image_paths, dimensions, strict=True), start=1
+                    for index, (path, (target_width, target_height)) in enumerate(
+                        zip(page_image_paths, layout_dimensions, strict=True), start=1
                     ):
                         if is_cancelled():  # type: ignore[operator]
                             return self._cancelled(
-                                options, width, height, pixels, memory, warnings
+                                options, width, height, pixels, memory, warnings,
+                                effective_spacing,
                             )
                         with Image.open(path) as source:
                             source.load()
-                            target_width = width if options.normalize_page_widths else source_width
-                            target_height = (
-                                round(source_height * target_width / source_width)
-                                if target_width != source_width else source_height
-                            )
                             rgba = source.convert("RGBA")
                             try:
                                 if rgba.size != (target_width, target_height):
@@ -170,7 +176,7 @@ class PageImageStitcher:
                                 rgba.close()
                             y += target_height
                             if index < len(page_image_paths):
-                                y += options.page_spacing_px
+                                y += effective_spacing
                         self._progress(
                             progress_callback,
                             f"Stitching page image {index} of {len(page_image_paths)}",
@@ -178,7 +184,8 @@ class PageImageStitcher:
                         )
                     if is_cancelled():  # type: ignore[operator]
                         return self._cancelled(
-                            options, width, height, pixels, memory, warnings
+                            options, width, height, pixels, memory, warnings,
+                            effective_spacing,
                         )
                     compression = compression or PngCompressionOptions()
                     if output_format is ImageOutputFormat.PNG:
@@ -196,7 +203,10 @@ class PageImageStitcher:
                 finally:
                     canvas.close()
                 if is_cancelled():  # type: ignore[operator]
-                    return self._cancelled(options, width, height, pixels, memory, warnings)
+                    return self._cancelled(
+                        options, width, height, pixels, memory, warnings,
+                        effective_spacing,
+                    )
                 # This file was just produced by this process and was already
                 # bounded by our stricter explicit pixel/memory preflight. Pillow's
                 # lower global decompression-bomb threshold would otherwise reject
@@ -225,7 +235,7 @@ class PageImageStitcher:
                     width=width, height=height,
                     file_size_bytes=output_path.stat().st_size,
                     estimated_pixel_count=pixels, estimated_memory_bytes=memory,
-                    page_spacing_px=options.page_spacing_px,
+                    page_spacing_px=effective_spacing,
                     normalized_page_widths=options.normalize_page_widths,
                     warnings=tuple(warnings),
                 )
@@ -254,11 +264,14 @@ class PageImageStitcher:
     def _cancelled(
         options: StitchingOptions, width: int = 0, height: int = 0,
         pixels: int = 0, memory: int = 0, warnings: list[str] | None = None,
+        page_spacing_px: int | None = None,
     ) -> StitchingResult:
         return StitchingResult(
             True, StitchingStatus.CANCELLED, width=width, height=height,
             estimated_pixel_count=pixels, estimated_memory_bytes=memory,
-            page_spacing_px=options.page_spacing_px,
+            page_spacing_px=(
+                options.page_spacing_px if page_spacing_px is None else page_spacing_px
+            ),
             normalized_page_widths=options.normalize_page_widths,
             warnings=tuple(warnings or ()),
             error_message="Stitching was cancelled.",
@@ -282,3 +295,52 @@ def estimate_stitched_size(
         for page_width, page_height in dimensions
     )
     return width, height + spacing * (len(dimensions) - 1)
+
+
+def _stitch_layout(
+    dimensions: tuple[tuple[int, int], ...], spacing: int, normalize_widths: bool,
+) -> tuple[int, int, tuple[tuple[int, int], ...], int]:
+    width, height = estimate_stitched_size(dimensions, spacing, normalize_widths)
+    layout = tuple(
+        (
+            width,
+            round(page_height * width / page_width),
+        ) if normalize_widths else (page_width, page_height)
+        for page_width, page_height in dimensions
+    )
+    return width, height, layout, spacing
+
+
+def _fit_layout_to_dimension_limit(
+    layout: tuple[tuple[int, int], ...], spacing: int, limit: int,
+) -> tuple[int, int, tuple[tuple[int, int], ...], int, float]:
+    """Find the largest uniformly scaled integer layout within a format limit."""
+    if limit < 1:
+        raise ValueError("Image dimension limit must be positive.")
+
+    def scaled(scale: float) -> tuple[int, int, tuple[tuple[int, int], ...], int]:
+        resized = tuple(
+            (max(1, int(width * scale)), max(1, int(height * scale)))
+            for width, height in layout
+        )
+        scaled_spacing = max(0, int(spacing * scale))
+        width = max(item[0] for item in resized)
+        height = sum(item[1] for item in resized) + scaled_spacing * (len(resized) - 1)
+        return width, height, resized, scaled_spacing
+
+    minimum = scaled(0.0)
+    if max(minimum[0], minimum[1]) > limit:
+        raise ValueError(
+            f"The stitched image has too many pages to fit WebP's {limit:,}-pixel limit."
+        )
+    low, high = 0.0, 1.0
+    best = minimum
+    for _ in range(48):
+        candidate_scale = (low + high) / 2
+        candidate = scaled(candidate_scale)
+        if max(candidate[0], candidate[1]) <= limit:
+            low = candidate_scale
+            best = candidate
+        else:
+            high = candidate_scale
+    return best[0], best[1], best[2], best[3], low

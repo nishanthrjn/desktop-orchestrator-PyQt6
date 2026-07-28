@@ -209,7 +209,7 @@ class PageImageStitcherTests(unittest.TestCase):
                 self.assertGreater(stitched.getpixel((10, 17))[2], 200)
 
     @unittest.skipUnless(features.check("webp"), "Pillow WebP support is unavailable")
-    def test_webp_stitch_reports_format_dimension_limit_before_allocation(self) -> None:
+    def test_webp_stitch_downscales_to_format_dimension_limit(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory); page = root / "tall.png"
             _image(page, (20, 9000), "white")
@@ -219,9 +219,12 @@ class PageImageStitcherTests(unittest.TestCase):
                 PdfExportOverwritePolicy.SKIP,
                 output_format=ImageOutputFormat.WEBP_LOSSLESS,
             )
-            self.assertEqual(result.status, StitchingStatus.FAILED)
-            self.assertIn("16,383", result.error_message)
-            self.assertFalse((root / "stitched.webp").exists())
+            self.assertEqual(result.status, StitchingStatus.SUCCESS)
+            self.assertLessEqual(max(result.width, result.height), 16_383)
+            self.assertTrue(any("downscaled" in item for item in result.warnings))
+            with Image.open(root / "stitched.webp") as stitched:
+                self.assertEqual(stitched.format, "WEBP")
+                self.assertLessEqual(max(stitched.size), 16_383)
 
 
 if __name__ == "__main__":

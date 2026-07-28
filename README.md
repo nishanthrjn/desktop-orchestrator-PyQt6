@@ -174,8 +174,9 @@ Alternatively, select **WebP Lossless** for lossless WebP page images. The
 separate **Stitched format** selector can keep the stitched image in the same
 format as its pages or independently save it as PNG or lossless WebP. WebP
 encoding is always lossless; the PNG compression checkbox does not apply to
-WebP output. Stitched WebP images are limited to 16,383 pixels per side by the
-format.
+WebP output. Because WebP is limited to 16,383 pixels per side, oversized
+stitched layouts are automatically downscaled proportionally before allocation;
+the report records the resulting dimensions and a warning with the scale used.
 
 The exporter estimates stitched dimensions and uncompressed memory before
 allocating the combined canvas. It warns above 200 million pixels and refuses
